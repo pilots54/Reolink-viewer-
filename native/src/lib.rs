@@ -30,6 +30,9 @@ fn stream_info(env: &mut JNIEnv<'_>, cb: &JObject<'_>, w: i32, h: i32, fps: i32)
 fn media_error(env: &mut JNIEnv<'_>, cb: &JObject<'_>) {
     let _ = env.call_method(cb, "onNativeMediaError", "()V", &[]);
 }
+fn key_time(env: &mut JNIEnv<'_>, cb: &JObject<'_>, epoch: u32) {
+    if epoch > 0 { let _ = env.call_method(cb, "onNativeKeyTime", "(J)V", &[JValue::Long(epoch as i64)]); }
+}
 fn frame(env: &mut JNIEnv<'_>, cb: &JObject<'_>, bytes: &[u8], w: i32, h: i32,
     kind: VideoType, key: bool, pts: u32) -> bool {
     if !active(env, cb) { return false; }
@@ -43,19 +46,40 @@ fn frame(env: &mut JNIEnv<'_>, cb: &JObject<'_>, bytes: &[u8], w: i32, h: i32,
     let _ = env.delete_local_ref(a);
     result
 }
-async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: String, password: String, hd: bool)
+async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: String, password: String, hd: bool, prefer_direct: bool)
     -> Result<(), &'static str> {
     status(env, cb, "Finding camera by UID…");
-    let options = BcCameraOpt {
+    let mut options = BcCameraOpt {
         name: "Viewer camera".to_string(), channel_id: 0, addrs: vec![],
         port: None, uid: Some(uid), protocol: ConnectionProtocol::Udp,
         discovery: DiscoveryMethods::Relay, max_discovery_retries: 5,
         credentials: Credentials { username, password: Some(password) }, debug: false,
     };
-    let cam = tokio::time::timeout(Duration::from_secs(40), BcCamera::new(&options))
-        .await.map_err(|_| "UID lookup timed out. Check UID, internet and camera availability.")?
-        .map_err(|_| "UID connection failed. Check UID and network access.")?;
-    connection_mode(env, cb, "Auto UID");
+    // Prefer a direct UID path briefly. The Remote discovery policy allows
+    // direct local/remote connections only, not relayed traffic.
+    let direct = if prefer_direct {
+        options.discovery = DiscoveryMethods::Remote;
+        options.max_discovery_retries = 2;
+        status(env, cb, "Trying direct UID…");
+        match tokio::time::timeout(Duration::from_secs(8), BcCamera::new(&options)).await {
+            Ok(Ok(cam)) => Some(cam),
+            _ => None,
+        }
+    } else { None };
+    let cam = if let Some(cam) = direct {
+        connection_mode(env, cb, "Direct UID");
+        cam
+    } else {
+        if !active(env, cb) { return Ok(()); }
+        options.discovery = DiscoveryMethods::Relay;
+        options.max_discovery_retries = 5;
+        status(env, cb, "Trying automatic UID…");
+        let cam = tokio::time::timeout(Duration::from_secs(35), BcCamera::new(&options))
+            .await.map_err(|_| "UID lookup timed out. Check UID, internet and camera availability.")?
+            .map_err(|_| "UID connection failed. Check UID and network access.")?;
+        connection_mode(env, cb, "Auto UID");
+        cam
+    };
     if !active(env, cb) {
         let _ = tokio::time::timeout(Duration::from_secs(2), cam.shutdown()).await;
         return Ok(());
@@ -68,7 +92,7 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
         if !active(env, cb) { return Ok(()); }
         status(env, cb, "Opening live video…");
         let stream_kind = if hd { StreamKind::Main } else { StreamKind::Sub };
-        let mut stream = tokio::time::timeout(Duration::from_secs(20), cam.start_video(stream_kind, 64, false))
+        let mut stream = tokio::time::timeout(Duration::from_secs(20), cam.start_video(stream_kind, 24, false))
             .await.map_err(|_| "Video request timed out.")?
             .map_err(|_| "Camera refused live video. Try the low-bandwidth stream.")?;
         let mut w = if hd {1920} else {640};
@@ -78,7 +102,7 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
         let result = loop {
             if !active(env, cb) { break Ok(()); }
             if last_video.elapsed() > Duration::from_secs(if got_video { 6 } else { 15 }) { break Err("No video received. Reconnect to retry."); }
-            let packet = match tokio::time::timeout(Duration::from_secs(2), stream.get_data()).await {
+            let packet = match tokio::time::timeout(Duration::from_millis(750), stream.get_data()).await {
                 Err(_) => continue,
                 Ok(Ok(Ok(packet))) => packet,
                 Ok(Ok(Err(_))) => { media_error(env, cb); continue; },
@@ -90,6 +114,7 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
                 BcMedia::Iframe(f) => {
                     last_video = Instant::now();
                     got_video = true;
+                    if let Some(epoch) = f.time { key_time(env, cb, epoch); }
                     if !frame(env, cb, &f.data, w, h, f.video_type, true, f.microseconds) { break Ok(()); }
                 },
                 BcMedia::Pframe(f) => {
@@ -109,7 +134,7 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
 #[no_mangle]
 pub extern "system" fn Java_com_pilots54_viewer_MainActivity_00024Session_nativePlay<'local>(
     mut env: JNIEnv<'local>, cb: JObject<'local>, uid: JString<'local>,
-    username: JString<'local>, password: JString<'local>, hd: jboolean
+    username: JString<'local>, password: JString<'local>, hd: jboolean, prefer_direct: jboolean
 ) -> jstring {
     let res = catch_unwind(AssertUnwindSafe(|| -> Result<(), &'static str> {
         let uid: String = env.get_string(&uid).map_err(|_| "Invalid UID.")?.into();
@@ -117,7 +142,7 @@ pub extern "system" fn Java_com_pilots54_viewer_MainActivity_00024Session_native
         let password: String = env.get_string(&password).map_err(|_| "Invalid password.")?.into();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all()
             .build().map_err(|_| "Unable to start networking engine.")?;
-        let result = runtime.block_on(play(&mut env, &cb, uid, username, password, hd != 0));
+        let result = runtime.block_on(play(&mut env, &cb, uid, username, password, hd != 0, prefer_direct != 0));
         runtime.shutdown_timeout(Duration::from_secs(2));
         result
     }));

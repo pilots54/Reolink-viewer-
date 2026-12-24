@@ -151,6 +151,87 @@ mod viewer_v4_udp_tests {
 }
 '''
 source.write_text(body)
+# v0.6: the pinned core decrypts every binary payload even when the
+# non-FullAes branch immediately discards the result and keeps the original
+# bytes. Defer the identical decrypt call to the two branches that use it.
+bc_de = dest / "src/bc/de.rs"
+src = bc_de.read_text()
+old = "let processed_payload_buf =\n\t\t\tencryption_protocol.decrypt(header.channel_id as u32, payload_buf);\n\t\tif context.in_bin_mode"
+assert src.count(old) == 1
+src = src.replace(old, "if context.in_bin_mode")
+old = "(EncryptionProtocol::FullAes { .. }, Some(encrypted_len)) => {"
+assert src.count(old) == 1
+src = src.replace(old, old + "\n\t\t\t\t\tlet processed_payload_buf = encryption_protocol.decrypt(header.channel_id as u32, payload_buf);")
+old = "} else {\n\t\t\t// Same credential-leak concern"
+assert src.count(old) == 1
+src = src.replace(old, "} else {\n\t\t\tlet processed_payload_buf = encryption_protocol.decrypt(header.channel_id as u32, payload_buf);\n\t\t\t// Same credential-leak concern")
+bc_de.write_text(src)
+
+# Do not discard every valid frame after a malformed/unknown media record.
+# Find the next recognizable frame boundary, retaining a partial header
+# across reads. Limit the candidate scan to bytes already received.
+media = dest / "src/bcmedia/codex.rs"
+src = media.read_text()
+src = src.replace("use bytes::BytesMut;","use bytes::{Buf, BytesMut};",1)
+old = """// Drop the whole packet and wait for a packet that starts with magic
+\t\t\t\t\t\tself.amount_skipped += src.len();
+\t\t\t\t\t\tsrc.clear();
+\t\t\t\t\t\tcontinue;"""
+assert src.count(old) == 1
+src = src.replace(old, """let skip = viewer_next_header(src);
+                        self.amount_skipped += skip;
+                        src.advance(skip);
+                        if src.len() < 8 { return Ok(None); }
+                        continue;""")
+# The decoder can encounter a header split over two input chunks. A
+# candidate video header must also have the expected H264/H265 tag.
+src += """
+fn viewer_next_header(src: &[u8]) -> usize {
+    for i in 1..src.len().saturating_sub(7) {
+        let magic = u32::from_le_bytes(src[i..i+4].try_into().unwrap());
+        let next = &src[i+4..i+8];
+        let video = (MAGIC_HEADER_BCMEDIA_IFRAME..=MAGIC_HEADER_BCMEDIA_IFRAME_LAST).contains(&magic)
+            || (MAGIC_HEADER_BCMEDIA_PFRAME..=MAGIC_HEADER_BCMEDIA_PFRAME_LAST).contains(&magic);
+        let info = magic == MAGIC_HEADER_BCMEDIA_INFO_V1 || magic == MAGIC_HEADER_BCMEDIA_INFO_V2;
+        if (video && (next == b"H264" || next == b"H265")) ||
+           (info && next == 32u32.to_le_bytes().as_slice()) ||
+           magic == MAGIC_HEADER_BCMEDIA_AAC || magic == MAGIC_HEADER_BCMEDIA_ADPCM {
+            return i;
+        }
+    }
+    src.len().saturating_sub(7).max(1)
+}
+#[cfg(test)]
+mod viewer_v6_media_tests {
+    use super::*;
+    fn video() -> BcMedia {
+        BcMedia::Iframe(BcMediaIframe {
+            video_type: VideoType::H264, microseconds: 12, time: Some(123), data: vec![1; 32],
+        })
+    }
+    #[test]
+    fn recovers_complete_frame_after_junk() {
+        let mut c = BcMediaCodex::new(false);
+        let mut bytes = BytesMut::from(&b"invalid payload"[..]);
+        c.encode(video(), &mut bytes).unwrap();
+        assert!(matches!(c.decode(&mut bytes).unwrap(), Some(BcMedia::Iframe(_))));
+    }
+    #[test]
+    fn preserves_split_header() {
+        let mut c = BcMediaCodex::new(false);
+        let mut frame = BytesMut::new();
+        c.encode(video(), &mut frame).unwrap();
+        let mut bytes = BytesMut::from(&b"junk bytes"[..]);
+        bytes.extend_from_slice(&frame[..5]);
+        assert!(c.decode(&mut bytes).unwrap().is_none());
+        bytes.extend_from_slice(&frame[5..]);
+        assert!(matches!(c.decode(&mut bytes).unwrap(), Some(BcMedia::Iframe(_))));
+    }
+}
+"""
+src = src.replace('assert!(buf.is_empty(), "non-strict decode should clear buffer");', 'assert!(buf.len() <= 7, "non-strict decode retains only a possible header prefix");')
+media.write_text(src)
+
 manifest.write_text(manifest.read_text() + patch)
 print("Prepared pinned UID core with UDP receive buffer tuning")
 
