@@ -39,33 +39,17 @@ fn frame(env: &mut JNIEnv<'_>, cb: &JObject<'_>, bytes: &[u8], w: i32, h: i32,
 }
 async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: String, password: String, hd: bool)
     -> Result<(), &'static str> {
-    status(env, cb, "Trying direct UID connection…");
-    let mut options = BcCameraOpt {
+    status(env, cb, "Finding camera by UID…");
+    let options = BcCameraOpt {
         name: "Viewer camera".to_string(), channel_id: 0, addrs: vec![],
         port: None, uid: Some(uid), protocol: ConnectionProtocol::Udp,
-        discovery: DiscoveryMethods::Map, max_discovery_retries: 3,
+        discovery: DiscoveryMethods::Relay, max_discovery_retries: 5,
         credentials: Credentials { username, password: Some(password) }, debug: false,
     };
-    // Map permits local/direct/mapped discovery but not video relaying.
-    // In Relay mode the dependency races the relay after 500 ms, so it can
-    // win even when a slower-to-establish direct path would perform better.
-    let cam = match tokio::time::timeout(Duration::from_secs(12), BcCamera::new(&options)).await {
-        Ok(Ok(camera)) => {
-            connection_mode(env, cb, "Direct UID");
-            camera
-        }
-        _ => {
-            if !active(env, cb) { return Ok(()); }
-            status(env, cb, "Direct path unavailable. Trying automatic UID…");
-            options.discovery = DiscoveryMethods::Relay;
-            options.max_discovery_retries = 5;
-            let camera = tokio::time::timeout(Duration::from_secs(45), BcCamera::new(&options))
-                .await.map_err(|_| "UID lookup timed out. Check UID, internet and camera availability.")?
-                .map_err(|_| "UID connection failed. Check UID and network access.")?;
-            connection_mode(env, cb, "Auto UID (relay allowed)");
-            camera
-        }
-    };
+    let cam = tokio::time::timeout(Duration::from_secs(40), BcCamera::new(&options))
+        .await.map_err(|_| "UID lookup timed out. Check UID, internet and camera availability.")?
+        .map_err(|_| "UID connection failed. Check UID and network access.")?;
+    connection_mode(env, cb, "Auto UID");
     if !active(env, cb) {
         let _ = tokio::time::timeout(Duration::from_secs(2), cam.shutdown()).await;
         return Ok(());
@@ -78,7 +62,7 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
         if !active(env, cb) { return Ok(()); }
         status(env, cb, "Opening live video…");
         let stream_kind = if hd { StreamKind::Main } else { StreamKind::Sub };
-        let mut stream = tokio::time::timeout(Duration::from_secs(20), cam.start_video(stream_kind, 12, false))
+        let mut stream = tokio::time::timeout(Duration::from_secs(20), cam.start_video(stream_kind, 32, false))
             .await.map_err(|_| "Video request timed out.")?
             .map_err(|_| "Camera refused live video. Try the low-bandwidth stream.")?;
         let mut w = if hd {1920} else {640};

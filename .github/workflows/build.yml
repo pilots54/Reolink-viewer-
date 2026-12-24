@@ -37,6 +37,9 @@ jobs:
       - name: Prepare UID core socket tuning
         working-directory: native
         run: python3 prepare_uid_core.py
+      - name: Test patched UDP recovery
+        working-directory: native
+        run: cargo test --manifest-path vendor/bairelay-neolink-core/Cargo.toml --lib viewer_v4_udp_tests
       - name: Build UID networking library
         working-directory: native
         run: |
@@ -60,17 +63,17 @@ jobs:
       - name: Verify and stage APK
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-DirectUID.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-DirectUID.apk
-          unzip -l release/ReolinkViewer-DirectUID.apk | grep 'lib/.*libviewer_uid.so'
+          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-v04.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-v04.apk
+          unzip -l release/ReolinkViewer-v04.apk | grep 'lib/.*libviewer_uid.so'
           cp native/Cargo.lock release/Cargo.lock
-          cd release && sha256sum ReolinkViewer-DirectUID.apk > SHA256SUMS.txt
+          cd release && sha256sum ReolinkViewer-v04.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ReolinkViewer-DirectUID
+          name: ReolinkViewer-v04
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.3.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-DirectUID.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV direct UID beta ${GITHUB_RUN_NUMBER}" --notes 'Experimental direct-first UID connection with automatic relay-capable fallback and larger UDP receive buffer. Installs alongside prior betas; add a camera again. Compare SD playback and report Direct UID or Auto UID, incoming/outgoing FPS and source speed. Debug-signed APK; device testing required.' --prerelease
+          gh release create "v0.4.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-v04.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV recovery beta ${GITHUB_RUN_NUMBER}" --notes 'Experimental UID packet recovery, faster automatic connection, guarded SD refresh and HD decoder fallback. Installs alongside earlier builds. Add a camera again. Device testing required.' --prerelease
