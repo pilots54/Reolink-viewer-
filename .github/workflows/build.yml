@@ -18,9 +18,10 @@ jobs:
       - name: Test bounded live frame queue
         run: |
           mkdir -p /tmp/viewer-tests
-          javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/LiveQueue.java app/src/main/java/com/pilots54/viewer/LiveLag.java tests/LiveQueueTest.java tests/LiveLagTest.java
+          javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/LiveQueue.java app/src/main/java/com/pilots54/viewer/LiveLag.java app/src/main/java/com/pilots54/viewer/RecoveryPolicy.java tests/LiveQueueTest.java tests/LiveLagTest.java tests/RecoveryPolicyTest.java
           java -cp /tmp/viewer-tests com.pilots54.viewer.LiveQueueTest
           java -cp /tmp/viewer-tests com.pilots54.viewer.LiveLagTest
+          java -cp /tmp/viewer-tests com.pilots54.viewer.RecoveryPolicyTest
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -69,18 +70,18 @@ jobs:
       - name: Verify and stage APK
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-v06.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-v06.apk
-          unzip -l release/ReolinkViewer-v06.apk | grep 'lib/.*libviewer_uid.so'
+          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-v07.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-v07.apk
+          unzip -l release/ReolinkViewer-v07.apk | grep 'lib/.*libviewer_uid.so'
           cp native/Cargo.lock release/Cargo.lock
-          cd release && sha256sum ReolinkViewer-v06.apk > SHA256SUMS.txt
+          cd release && sha256sum ReolinkViewer-v07.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ReolinkViewer-v06
+          name: ReolinkViewer-v07
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.6.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-v06.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV live-delay beta ${GITHUB_RUN_NUMBER}" --notes 'Direct-first UID with fallback, media resync, lag-growth detection, decoder recovery. Installs alongside v0.5. Add a camera again. Device testing required.' --prerelease
+          gh release create "v0.7.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-v07.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV recovery beta ${GITHUB_RUN_NUMBER}" --notes 'Persistent SD recovery with capped retry backoff, HD retries before fallback, monotonic lag diagnostics and separate header/decoded dimensions. Installs alongside v0.6. Add cameras again. Device testing required.' --prerelease
 

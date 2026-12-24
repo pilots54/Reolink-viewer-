@@ -19,6 +19,7 @@ public final class LiveLagTest {
         lag.key(epoch+4,(epoch+4)*1000+6000,9_000_000);
         check(lag.shouldRefresh(9_000_000),"two delayed epoch keys trigger refresh");
         check(lag.growthMs(9_000_000)==5000,"growth is relative to best observed age");
+        check(lag.ageMs(9_500_000)==500,"key age measures monotonic time since arrival");
         lag.reset();
         lag.key(epoch,epoch*1000+500_000,0);
         check(lag.ageMs(0)==Long.MIN_VALUE,"invalid clock is ignored");

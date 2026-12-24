@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20),dp(15),dp(20),dp(14)); root.setBackgroundColor(BG);
         LinearLayout bar=new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title=label(full<0?"Reolink Viewer v0.6 · Live":"Live camera",21,INK);
+        TextView title=label(full<0?"Reolink Viewer v0.7 · Live":"Live camera",21,INK);
         title.setTypeface(null,android.graphics.Typeface.BOLD);
         bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         Button first;
@@ -263,6 +263,10 @@ public class MainActivity extends Activity {
         private volatile boolean running=true,sourceEnded=false,refreshRequested=false;
         private MediaCodec codec; private int codecKind,width,height;
         private int decodedWidth=0,decodedHeight=0;
+        private volatile int generation=0;
+        private int decoderGeneration=-1;
+        private volatile long healthySinceNs=0;
+        private volatile boolean autoKnown=false;
         private volatile boolean playing=false; private boolean waitKey=true;
         private long pts=0;
         private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
@@ -287,9 +291,9 @@ public class MainActivity extends Activity {
         }
         private native String nativePlay(String uid,String username,String password,boolean hd,boolean preferDirect);
         public boolean isRunning(){return running&&!refreshRequested;}
-        public void onNativeConnectionMode(String mode){connectionMode=mode;}
+        public void onNativeConnectionMode(String mode){connectionMode=mode;if("Auto UID".equals(mode))autoKnown=true;}
         public void onNativeStreamInfo(int w,int h,int fps){sourceWidth=w;sourceHeight=h;sourceFps=fps;}
-        public void onNativeMediaError(){mediaErrors.incrementAndGet();}
+        public void onNativeMediaError(){mediaErrors.incrementAndGet();queue.reset();}
         public void onNativeKeyTime(long epoch){lag.key(epoch,System.currentTimeMillis(),System.nanoTime()/1000);}
         private void refresh(String reason){
             if(running&&!refreshRequested){refreshReason=reason;refreshRequested=true;}
@@ -302,24 +306,25 @@ public class MainActivity extends Activity {
                 try {
                     String result="";
                     int attempts=0;
-                    // Alternate direct-first and unrestricted UID discovery on retries.
-                    // Keep retry budgets per unstable period, not per application run.
+                    // If automatic discovery previously worked, avoid repeatedly
+                    // spending the direct-discovery timeout on this tile.
                     while(running){
+                        firstVideoNs=0;lastVideoNs=0;healthySinceNs=0;
+                        sourceWidth=0;sourceHeight=0;sourceFps=0;sourceCodec=0;
+                        lag.reset();queue.reset();generation++;
                         refreshRequested=false;connectedNs=System.nanoTime();
-                        result=nativePlay(camera.uid,camera.user,camera.password,hd,(attempts%2)==0);
+                        result=nativePlay(camera.uid,camera.user,camera.password,hd,!autoKnown&&attempts==0);
                         if(!running)break;
                         boolean refresh=refreshRequested;
-                        boolean transientFailure=result==null||result.isEmpty()||
-                            result.contains("No video")||result.contains("disconnected")||
-                            result.contains("UID connection failed")||result.contains("UID lookup timed out")||
-                            result.contains("Video request timed out");
-                        int maxRetries=hd?2:4;
-                        if(System.nanoTime()-connectedNs>60_000_000_000L)attempts=0;
-                        if(attempts>=maxRetries||(!refresh&&!transientFailure))break;
-                        attempts++;retries++;queue.reset();playing=false;
+                        if(healthySinceNs>0&&System.nanoTime()-healthySinceNs>=60_000_000_000L)attempts=0;
+                        if(!RecoveryPolicy.retry(hd,attempts,refresh,result))break;
+                        attempts=Math.min(attempts+1,1000);retries++;queue.reset();playing=false;
+                        generation++;
                         lag.reset();firstVideoNs=0;lastVideoNs=0;
-                        onNativeStatus((refresh?refreshReason:"Stream interrupted")+" · reconnecting ("+attempts+"/"+maxRetries+")…");
-                        try{Thread.sleep(Math.min(2000,500L*attempts));}catch(InterruptedException e){Thread.currentThread().interrupt();break;}
+                        long delay=RecoveryPolicy.delayMs(attempts);
+                        onNativeStatus((refresh?refreshReason:"Stream interrupted")+" · retry "+attempts+" in "+delay/1000.0+"s…");
+                        try{long until=System.nanoTime()+delay*1_000_000L;while(running&&System.nanoTime()<until)Thread.sleep(100);}
+                        catch(InterruptedException e){Thread.currentThread().interrupt();break;}
                     }
                     if(running){
                         if(hd){final String why=result==null||result.isEmpty()?"HD stream ended.":result;ui.post(()->hdFallback.update(why));}
@@ -331,6 +336,7 @@ public class MainActivity extends Activity {
         }
         void stop(){running=false;queue.close();}
         private void releaseCodec(){
+            decodedWidth=0;decodedHeight=0;
             if(codec!=null){try{codec.stop();}catch(Exception ignored){}try{codec.release();}catch(Exception ignored){}codec=null;}
         }
         private static int startCode(byte[] data,int i){
@@ -372,10 +378,13 @@ public class MainActivity extends Activity {
                     }
                     codec.releaseOutputBuffer(o,true);
                     displayed=true;rendered++;lastRenderNs=now;stallShown=false;failedDecoderAttempts=0;
+                    if(healthySinceNs==0)healthySinceNs=now;
                 } else if(o==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
                     MediaFormat format=codec.getOutputFormat();
                     if(format.containsKey(MediaFormat.KEY_WIDTH)&&format.containsKey(MediaFormat.KEY_HEIGHT)){
                         decodedWidth=format.getInteger(MediaFormat.KEY_WIDTH);decodedHeight=format.getInteger(MediaFormat.KEY_HEIGHT);
+                        if(format.containsKey("crop-left")&&format.containsKey("crop-right"))decodedWidth=format.getInteger("crop-right")-format.getInteger("crop-left")+1;
+                        if(format.containsKey("crop-top")&&format.containsKey("crop-bottom"))decodedHeight=format.getInteger("crop-bottom")-format.getInteger("crop-top")+1;
                     }
                     continue;
                 } else if(o==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED)continue;
@@ -388,7 +397,7 @@ public class MainActivity extends Activity {
             releaseCodec();
             String mime=f.codec==264?MediaFormat.MIMETYPE_VIDEO_AVC:MediaFormat.MIMETYPE_VIDEO_HEVC;
             MediaFormat format=MediaFormat.createVideoFormat(mime,f.width,f.height);
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(262144,Math.min(16*1024*1024,f.width*f.height)));
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(f.data.length,Math.max(262144,Math.min(16*1024*1024,f.width*f.height))));
             format.setInteger(MediaFormat.KEY_PRIORITY,0);
             setCodecData(format,f.data,f.codec);
             if(hd){
@@ -440,12 +449,15 @@ public class MainActivity extends Activity {
             int samples=sourceSamples.getAndSet(0), errors=mediaErrors.getAndSet(0);
             String speed=samples>=2?String.format(Locale.US," · %.1fx source",advance/(dt*1_000_000.0)):"";
             String line=String.format(Locale.US,"%s · %.0f kbps\n%.0f in · %.0f out fps%s",connectionMode,bytes*8/(dt*1000),input/dt,out/dt,speed);
-            if(sourceWidth>0&&sourceHeight>0)line+="\n"+(decodedWidth>0?decodedWidth:sourceWidth)+"×"+(decodedHeight>0?decodedHeight:sourceHeight)+(sourceCodec>0?" · H"+sourceCodec:"")+(sourceFps>0?" · "+sourceFps+" hdr fps":"");
+            line+="\n"+(hd?"Main requested":"Sub requested")+(sourceCodec>0?" · H"+sourceCodec:"");
+            if(sourceWidth>0&&sourceHeight>0)line+=" · header "+sourceWidth+"×"+sourceHeight+(sourceFps>0?" / "+sourceFps+"fps":"");
+            if(decodedWidth>0&&decodedHeight>0)line+="\nDecoded "+decodedWidth+"×"+decodedHeight;
             if(dropped>0||errors>0||retries>0||stalls>0||decoderResets>0)line+="\n"+dropped+" drops · "+errors+" errors · "+retries+" retries · "+stalls+" stalls / "+decoderResets+" resets";
             long growth=lag.growthMs(now/1000), age=lag.ageMs(now/1000);
             if(growth>=0)line+=String.format(Locale.US,"\nLag growth %.1fs",growth/1000.0);
-            if(age!=Long.MIN_VALUE)line+=String.format(Locale.US," · key age %.1fs",age/1000.0);
+            if(age!=Long.MIN_VALUE)line+=String.format(Locale.US," · key since %.1fs",age/1000.0);
             long last=lastVideoNs;
+            if(last==0&&now-connectedNs>2_000_000_000L&&connectedNs>0)line+="\nWaiting for first video";
             if(last>0&&now-last>2_000_000_000L)line+=String.format(Locale.US,"\nNo input %.1fs",(now-last)/1e9);
             else if(last>0&&lastRenderNs>0&&now-lastRenderNs>2_000_000_000L)line+="\nDecoder stalled";
             final String display=line;
@@ -464,6 +476,7 @@ public class MainActivity extends Activity {
             try {
                 while(running&&!sourceEnded&&surface.isValid()){
                     try{
+                        if(decoderGeneration!=generation){releaseCodec();decoderGeneration=generation;waitKey=true;playing=false;lastRenderNs=0;stallShown=false;failedDecoderAttempts=0;}
                         drain();
                         LiveQueue.Frame f=queue.poll(System.nanoTime());
                         if(f!=null)feed(f);
@@ -471,7 +484,7 @@ public class MainActivity extends Activity {
                         reportStats();
                         long now=System.nanoTime();
                         if(playing&&!stallShown&&lastRenderNs>0&&now-lastRenderNs>2_500_000_000L){
-                            stalls++;stallShown=true;playing=false;
+                            stalls++;stallShown=true;playing=false;healthySinceNs=0;
                             onNativeStatus(lastVideoNs>0&&now-lastVideoNs>2_000_000_000L?"Waiting for live data…":"Waiting for decoder…");
                         }
                         if(!refreshRequested&&firstVideoNs>0&&now-firstVideoNs>5_000_000_000L&&lastVideoNs>0&&now-lastVideoNs<2_000_000_000L&&
@@ -492,14 +505,14 @@ public class MainActivity extends Activity {
             if(!running||sourceEnded||refreshRequested)return false;
             long arrival=System.nanoTime();
             if(firstVideoNs==0)firstVideoNs=arrival;
-            lastVideoNs=arrival;sourceWidth=w;sourceHeight=h;sourceCodec=kind;
+            lastVideoNs=arrival;sourceCodec=kind;
             inputFrames.incrementAndGet();
             inputBytes.addAndGet(data.length);
             long delta=lag.sample(cameraPts,arrival/1000);
             if(delta>0){sourceAdvanceUs.addAndGet(delta);sourceSamples.incrementAndGet();}
             // Refresh both qualities, only for sustained growth after startup.
             // The keyframe epoch estimate, when valid, takes priority over PTS.
-            if(arrival-connectedNs>10_000_000_000L&&lag.shouldRefresh(arrival/1000)){
+            if(arrival-firstVideoNs>10_000_000_000L&&lag.shouldRefresh(arrival/1000)){
                 refresh("Live delay growing");return false;
             }
             queue.offer(data,w,h,kind,key,arrival);

@@ -99,8 +99,11 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
         let mut h = if hd {1080} else {360};
         let mut last_video = Instant::now();
         let mut got_video = false;
+        let mut got_key = false;
+        let opened = Instant::now();
         let result = loop {
             if !active(env, cb) { break Ok(()); }
+            if !got_key && opened.elapsed() > Duration::from_secs(15) { break Err("No video keyframe received. Reconnect to retry."); }
             if last_video.elapsed() > Duration::from_secs(if got_video { 6 } else { 15 }) { break Err("No video received. Reconnect to retry."); }
             let packet = match tokio::time::timeout(Duration::from_millis(750), stream.get_data()).await {
                 Err(_) => continue,
@@ -112,6 +115,7 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
                 BcMedia::InfoV1(info) => { w = info.video_width as i32; h = info.video_height as i32; stream_info(env, cb, w, h, info.fps as i32); },
                 BcMedia::InfoV2(info) => { w = info.video_width as i32; h = info.video_height as i32; stream_info(env, cb, w, h, info.fps as i32); },
                 BcMedia::Iframe(f) => {
+                    got_key = true;
                     last_video = Instant::now();
                     got_video = true;
                     if let Some(epoch) = f.time { key_time(env, cb, epoch); }
