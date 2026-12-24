@@ -17,6 +17,13 @@ fn status(env: &mut JNIEnv<'_>, cb: &JObject<'_>, message: &str) {
         let _ = env.delete_local_ref(obj);
     }
 }
+fn connection_mode(env: &mut JNIEnv<'_>, cb: &JObject<'_>, message: &str) {
+    if let Ok(s) = env.new_string(message) {
+        let obj = JObject::from(s);
+        let _ = env.call_method(cb, "onNativeConnectionMode", "(Ljava/lang/String;)V", &[JValue::Object(&obj)]);
+        let _ = env.delete_local_ref(obj);
+    }
+}
 fn frame(env: &mut JNIEnv<'_>, cb: &JObject<'_>, bytes: &[u8], w: i32, h: i32,
     kind: VideoType, key: bool, pts: u32) -> bool {
     if !active(env, cb) { return false; }
@@ -32,16 +39,33 @@ fn frame(env: &mut JNIEnv<'_>, cb: &JObject<'_>, bytes: &[u8], w: i32, h: i32,
 }
 async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: String, password: String, hd: bool)
     -> Result<(), &'static str> {
-    status(env, cb, "Finding camera by UID…");
-    let options = BcCameraOpt {
+    status(env, cb, "Trying direct UID connection…");
+    let mut options = BcCameraOpt {
         name: "Viewer camera".to_string(), channel_id: 0, addrs: vec![],
         port: None, uid: Some(uid), protocol: ConnectionProtocol::Udp,
-        discovery: DiscoveryMethods::Relay, max_discovery_retries: 5,
+        discovery: DiscoveryMethods::Map, max_discovery_retries: 3,
         credentials: Credentials { username, password: Some(password) }, debug: false,
     };
-    let cam = tokio::time::timeout(Duration::from_secs(45), BcCamera::new(&options))
-        .await.map_err(|_| "UID lookup timed out. Check UID, internet and camera availability.")?
-        .map_err(|_| "UID connection failed. Check UID and network access.")?;
+    // Map permits local/direct/mapped discovery but not video relaying.
+    // In Relay mode the dependency races the relay after 500 ms, so it can
+    // win even when a slower-to-establish direct path would perform better.
+    let cam = match tokio::time::timeout(Duration::from_secs(12), BcCamera::new(&options)).await {
+        Ok(Ok(camera)) => {
+            connection_mode(env, cb, "Direct UID");
+            camera
+        }
+        _ => {
+            if !active(env, cb) { return Ok(()); }
+            status(env, cb, "Direct path unavailable. Trying automatic UID…");
+            options.discovery = DiscoveryMethods::Relay;
+            options.max_discovery_retries = 5;
+            let camera = tokio::time::timeout(Duration::from_secs(45), BcCamera::new(&options))
+                .await.map_err(|_| "UID lookup timed out. Check UID, internet and camera availability.")?
+                .map_err(|_| "UID connection failed. Check UID and network access.")?;
+            connection_mode(env, cb, "Auto UID (relay allowed)");
+            camera
+        }
+    };
     if !active(env, cb) {
         let _ = tokio::time::timeout(Duration::from_secs(2), cam.shutdown()).await;
         return Ok(());

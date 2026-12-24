@@ -34,6 +34,9 @@ jobs:
       - name: Install Rust Android targets
         run: |
           rustup target add armv7-linux-androideabi aarch64-linux-android
+      - name: Prepare UID core socket tuning
+        working-directory: native
+        run: python3 prepare_uid_core.py
       - name: Build UID networking library
         working-directory: native
         run: |
@@ -57,17 +60,17 @@ jobs:
       - name: Verify and stage APK
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-LowLatency.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-LowLatency.apk
-          unzip -l release/ReolinkViewer-LowLatency.apk | grep 'lib/.*libviewer_uid.so'
+          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-DirectUID.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-DirectUID.apk
+          unzip -l release/ReolinkViewer-DirectUID.apk | grep 'lib/.*libviewer_uid.so'
           cp native/Cargo.lock release/Cargo.lock
-          cd release && sha256sum ReolinkViewer-LowLatency.apk > SHA256SUMS.txt
+          cd release && sha256sum ReolinkViewer-DirectUID.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ReolinkViewer-LowLatency
+          name: ReolinkViewer-DirectUID
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.2.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-LowLatency.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV low-latency beta ${GITHUB_RUN_NUMBER}" --notes 'Experimental lower-latency UID playback. Installs alongside the original beta; add a camera again and compare SD performance on one feed. Per-tile input/output frame-rate counters. Debug-signed test APK; device testing required.' --prerelease
+          gh release create "v0.3.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-DirectUID.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV direct UID beta ${GITHUB_RUN_NUMBER}" --notes 'Experimental direct-first UID connection with automatic relay-capable fallback and larger UDP receive buffer. Installs alongside prior betas; add a camera again. Compare SD playback and report Direct UID or Auto UID, incoming/outgoing FPS and source speed. Debug-signed APK; device testing required.' --prerelease

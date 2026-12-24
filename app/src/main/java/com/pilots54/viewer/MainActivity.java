@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class MainActivity extends Activity {
     private static final int BG=0xff09131e, PANEL=0xff15283a, INK=0xffe6f0fa, MUTED=0xffa2b6c6, ACCENT=0xff4cdbc2;
@@ -263,7 +264,10 @@ public class MainActivity extends Activity {
         private long pts=0;
         private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
         private final LiveQueue queue=new LiveQueue();
-        private final AtomicInteger inputFrames=new AtomicInteger();
+        private final AtomicInteger inputFrames=new AtomicInteger(), sourceSamples=new AtomicInteger();
+        private final AtomicLong sourceAdvanceUs=new AtomicLong(), inputBytes=new AtomicLong();
+        private volatile String connectionMode="UID";
+        private long lastCameraPts=-1;
         private int rendered=0, droppedOutput=0;
         private long reportTime=System.nanoTime();
         Session(CameraStore.Camera c,Surface s,boolean high,Status listener,Status statistics){
@@ -271,6 +275,7 @@ public class MainActivity extends Activity {
         }
         private native String nativePlay(String uid,String username,String password,boolean hd);
         public boolean isRunning(){return running;}
+        public void onNativeConnectionMode(String mode){connectionMode=mode;}
         public void onNativeStatus(String s){ui.post(()->status.update(s));}
         // UID reception must not wait on MediaCodec or the Surface.
         void start(){
@@ -377,7 +382,10 @@ public class MainActivity extends Activity {
             int input=inputFrames.getAndSet(0),out=rendered,dropped=queue.takeDrops()+droppedOutput;
             rendered=0;droppedOutput=0;reportTime=now;
             if(input>0||out>0){
-                String line=String.format(Locale.US,"%.0f in · %.0f out fps%s",input/dt,out/dt,dropped>0?" · "+dropped+" dropped":"");
+                long advance=sourceAdvanceUs.getAndSet(0), bytes=inputBytes.getAndSet(0);
+                int samples=sourceSamples.getAndSet(0);
+                String speed=samples>=2?String.format(Locale.US," · %.1fx source",advance/(dt*1_000_000.0)):"";
+                String line=String.format(Locale.US,"%s · %.0f kbps\n%.0f in · %.0f out fps%s%s",connectionMode,bytes*8/(dt*1000),input/dt,out/dt,dropped>0?" · "+dropped+" dropped":"",speed);
                 ui.post(()->{if(running)stats.update(line);});
             }
         }
@@ -400,6 +408,14 @@ public class MainActivity extends Activity {
         public boolean onNativeFrame(byte[] data,int w,int h,int kind,boolean key,long cameraPts) {
             if(!running||sourceEnded)return false;
             inputFrames.incrementAndGet();
+            inputBytes.addAndGet(data.length);
+            // Camera timestamps are unsigned 32-bit microseconds, not wall time.
+            // Ignore invalid/discontinuous values and accept normal wraparound.
+            if(lastCameraPts>=0){
+                long delta=(cameraPts-lastCameraPts)&0xffffffffL;
+                if(delta>0&&delta<=5_000_000L){sourceAdvanceUs.addAndGet(delta);sourceSamples.incrementAndGet();}
+            }
+            lastCameraPts=cameraPts;
             queue.offer(data,w,h,kind,key,System.nanoTime());
             return true;
         }
