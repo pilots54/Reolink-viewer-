@@ -24,6 +24,12 @@ fn connection_mode(env: &mut JNIEnv<'_>, cb: &JObject<'_>, message: &str) {
         let _ = env.delete_local_ref(obj);
     }
 }
+fn stream_info(env: &mut JNIEnv<'_>, cb: &JObject<'_>, w: i32, h: i32, fps: i32) {
+    let _ = env.call_method(cb, "onNativeStreamInfo", "(III)V", &[JValue::Int(w), JValue::Int(h), JValue::Int(fps)]);
+}
+fn media_error(env: &mut JNIEnv<'_>, cb: &JObject<'_>) {
+    let _ = env.call_method(cb, "onNativeMediaError", "()V", &[]);
+}
 fn frame(env: &mut JNIEnv<'_>, cb: &JObject<'_>, bytes: &[u8], w: i32, h: i32,
     kind: VideoType, key: bool, pts: u32) -> bool {
     if !active(env, cb) { return false; }
@@ -62,30 +68,33 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
         if !active(env, cb) { return Ok(()); }
         status(env, cb, "Opening live video…");
         let stream_kind = if hd { StreamKind::Main } else { StreamKind::Sub };
-        let mut stream = tokio::time::timeout(Duration::from_secs(20), cam.start_video(stream_kind, 32, false))
+        let mut stream = tokio::time::timeout(Duration::from_secs(20), cam.start_video(stream_kind, 64, false))
             .await.map_err(|_| "Video request timed out.")?
             .map_err(|_| "Camera refused live video. Try the low-bandwidth stream.")?;
         let mut w = if hd {1920} else {640};
         let mut h = if hd {1080} else {360};
         let mut last_video = Instant::now();
+        let mut got_video = false;
         let result = loop {
             if !active(env, cb) { break Ok(()); }
-            if last_video.elapsed() > Duration::from_secs(15) { break Err("No video received. Reconnect to retry."); }
+            if last_video.elapsed() > Duration::from_secs(if got_video { 6 } else { 15 }) { break Err("No video received. Reconnect to retry."); }
             let packet = match tokio::time::timeout(Duration::from_secs(2), stream.get_data()).await {
                 Err(_) => continue,
                 Ok(Ok(Ok(packet))) => packet,
-                Ok(Ok(Err(_))) => continue,
+                Ok(Ok(Err(_))) => { media_error(env, cb); continue; },
                 Ok(Err(_)) => break Err("Camera disconnected. Reconnect to retry."),
             };
             match packet {
-                BcMedia::InfoV1(info) => { w = info.video_width as i32; h = info.video_height as i32; },
-                BcMedia::InfoV2(info) => { w = info.video_width as i32; h = info.video_height as i32; },
+                BcMedia::InfoV1(info) => { w = info.video_width as i32; h = info.video_height as i32; stream_info(env, cb, w, h, info.fps as i32); },
+                BcMedia::InfoV2(info) => { w = info.video_width as i32; h = info.video_height as i32; stream_info(env, cb, w, h, info.fps as i32); },
                 BcMedia::Iframe(f) => {
                     last_video = Instant::now();
+                    got_video = true;
                     if !frame(env, cb, &f.data, w, h, f.video_type, true, f.microseconds) { break Ok(()); }
                 },
                 BcMedia::Pframe(f) => {
                     last_video = Instant::now();
+                    got_video = true;
                     if !frame(env, cb, &f.data, w, h, f.video_type, false, f.microseconds) { break Ok(()); }
                 },
                 _ => {}
@@ -116,3 +125,4 @@ pub extern "system" fn Java_com_pilots54_viewer_MainActivity_00024Session_native
     let msg = match res { Ok(Ok(())) => "", Ok(Err(e)) => e, Err(_) => "Networking engine stopped unexpectedly." };
     env.new_string(msg).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+

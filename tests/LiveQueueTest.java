@@ -14,7 +14,13 @@ public final class LiveQueueTest {
         offer(q,false,t+LiveQueue.MAX_AGE_NS+300);check(q.poll(t+LiveQueue.MAX_AGE_NS+300)==null,"wait for clean keyframe");
         long fresh=t+LiveQueue.MAX_AGE_NS+301;offer(q,true,fresh);check(q.poll(fresh).reset,"resume fresh keyframe");
         q.reset();offer(q,true,fresh+100);check(q.poll(fresh+100).reset,"explicit decoder reset");
+        q.reset();
+        q.offer(new byte[LiveQueue.MAX_BYTES],640,360,264,true,fresh+150);
+        q.offer(new byte[]{1},640,360,264,false,fresh+151);
+        check(q.poll(fresh+151)==null,"memory cap resets dependent frames");
+        offer(q,true,fresh+152);check(q.poll(fresh+152).reset,"memory-cap recovery on keyframe");
         q.close();offer(q,true,fresh+200);check(q.poll(fresh+200)==null,"closed queue must ignore frames");
         System.out.println("Low-latency queue tests passed");
     }
 }
+

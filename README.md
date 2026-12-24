@@ -3,7 +3,7 @@
 Unofficial, experimental Fire TV Stick 4K live-view application. Not affiliated with Reolink.
 
 ## Install
-When the GitHub Actions build succeeds, open the repository's Releases page and download the `ReolinkViewer-v04.apk` release asset. Use the direct release asset URL in Fire TV Downloader. This debug-signed build is for sideloaded testing, not production. This version installs as a separate app alongside the original beta, keeping the original camera list intact. Add your camera again in the v0.4 app. Future debug builds of the same package may require reinstallation if their signing keys differ.
+When the GitHub Actions build succeeds, open the repository's Releases page and download the `ReolinkViewer-v05.apk` release asset. Use the direct release asset URL in Fire TV Downloader. This debug-signed build is for sideloaded testing, not production. This version installs as a separate app alongside the original beta, keeping the original camera list intact. Add your camera again in the v0.5 app. Future debug builds of the same package may require reinstallation if their signing keys differ.
 
 ## First test
 Enable UID for a camera, then add its UID and device username/password (not your Reolink account). Begin with one camera using the SD substream. A live stream from another network is the acceptance test. Select additional saved cameras and choose a layout from 1 to 12. Selecting a tile enlarges it; Back returns to the grid. The Fire TV's hardware decoding resources and bandwidth determine how many live feeds can actually play. HD full-screen mode may exceed limits, particularly with 12MP cameras; switch back to SD.
@@ -16,6 +16,9 @@ The receiver and hardware decoder now run independently; the bounded frame queue
 ## v0.4 recovery test
 Automatic discovery starts immediately. The patched pinned UID core admits missing head packets at the reorder limit, bounds ACK datagrams, batches contiguous bytes and survives socket-queue overflow. SD can refresh once after sustained source-clock drift; HD codec failure or a 12-second frame-reception startup stall falls back to SD. Real camera performance needs testing. No camera settings are changed.
 
+## v0.5 streaming test
+The UID core refreshes ACK snapshots every 5 ms instead of rebuilding the bitmap per datagram, keeps the 10 ms sender, increases bounded UDP receive capacity, and avoids blocking on redundant ACKs. The decoder queue tolerates short bursts (up to 24 frames, 900 ms age, 8 MiB), and the decoder no longer drops every output except the newest. No forced playback delay is added. Each tile can retry up to twice in SD (once in HD before fallback); bad credentials are not retried. The overlay reports input/output FPS, stream dimensions, codec, header FPS (may be an index on some models), parsed-media errors and retry counts. Output FPS counts frames submitted to the surface, not a hardware display measurement. Media errors are not raw UDP loss counts. No camera configuration changes are made. Test the 1212A and 510A individually, SD first, then HD, and then two cameras remotely. Physical device performance is unverified; full 12MP decode may exceed Fire TV capability.
+
 ## Build and source
 Run `python3 native/prepare_uid_core.py` before building the Rust library; the script fetches the pinned AGPL upstream crate and applies the reproducible socket tuning, then adds a local Cargo patch. See the build workflow.
 - Android Java activity and MediaCodec decoding.
@@ -23,3 +26,4 @@ Run `python3 native/prepare_uid_core.py` before building the Rust library; the s
 - GitHub Actions builds ARM32 and ARM64 native binaries using Android NDK and Rust, packages an APK, verifies its signature, and publishes a test release.
 - Source is provided under AGPL-3.0-or-later, consistent with the UID protocol dependency. See LICENSE. Third-party dependencies retain their licenses.
 - A remote UID live feed was confirmed by the first beta tester. Actual performance of the new low-latency build on a Fire TV still needs testing.
+

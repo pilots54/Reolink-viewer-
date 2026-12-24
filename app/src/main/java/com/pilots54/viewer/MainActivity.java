@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20),dp(15),dp(20),dp(14)); root.setBackgroundColor(BG);
         LinearLayout bar=new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title=label(full<0?"Reolink Viewer · Live":"Live camera",21,INK);
+        TextView title=label(full<0?"Reolink Viewer v0.5 · Live":"Live camera",21,INK);
         title.setTypeface(null,android.graphics.Typeface.BOLD);
         bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         Button first;
@@ -246,7 +246,7 @@ public class MainActivity extends Activity {
                     session=new Session(camera,new Surface(tex),high,s->{
                         if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
                     },line->{if(!disposed){stats.setText(line);stats.setVisibility(View.VISIBLE);}},
-                    ()->{if(!disposed&&high&&hd&&full>=0){hd=false;toast("HD unsupported or stalled. Switching to SD.");render();}});
+                    reason->{if(!disposed&&high&&hd&&full>=0){hd=false;toast(reason+" Switching to SD.");render();}});
                     session.start();
                 }
                 @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
@@ -259,44 +259,62 @@ public class MainActivity extends Activity {
     private interface Status { void update(String text); }
     public static final class Session {
         private final CameraStore.Camera camera; private final Surface surface; private final boolean hd;
-        private final Status status, stats; private final Runnable hdFallback; private final Handler ui=new Handler(Looper.getMainLooper());
+        private final Status status, stats, hdFallback; private final Handler ui=new Handler(Looper.getMainLooper());
         private volatile boolean running=true,sourceEnded=false,broken=false,refreshRequested=false,refreshUsed=false;
         private MediaCodec codec; private int codecKind,width,height;
         private volatile boolean playing=false; private boolean waitKey=true;
         private long pts=0;
         private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
         private final LiveQueue queue=new LiveQueue();
-        private final AtomicInteger inputFrames=new AtomicInteger(), sourceSamples=new AtomicInteger();
+        private final AtomicInteger inputFrames=new AtomicInteger(), sourceSamples=new AtomicInteger(), mediaErrors=new AtomicInteger();
         private final AtomicLong sourceAdvanceUs=new AtomicLong(), inputBytes=new AtomicLong();
         private volatile String connectionMode="UID";
         private long lastCameraPts=-1, clockStartNs=0, clockAdvanceUs=0;
-        private volatile long firstVideoNs=0;
+        private volatile long firstVideoNs=0,lastVideoNs=0;
+        private volatile int sourceWidth=0,sourceHeight=0,sourceFps=0,sourceCodec=0,retries=0;
+        private long lastRenderNs=0;
+        private boolean stallShown=false;
         private int rendered=0, droppedOutput=0;
         private long reportTime=System.nanoTime();
-        Session(CameraStore.Camera c,Surface s,boolean high,Status listener,Status statistics,Runnable fallback){
+        Session(CameraStore.Camera c,Surface s,boolean high,Status listener,Status statistics,Status fallback){
             camera=c;surface=s;hd=high;status=listener;stats=statistics;hdFallback=fallback;
         }
         private native String nativePlay(String uid,String username,String password,boolean hd);
         public boolean isRunning(){return running;}
         public void onNativeConnectionMode(String mode){connectionMode=mode;}
+        public void onNativeStreamInfo(int w,int h,int fps){sourceWidth=w;sourceHeight=h;sourceFps=fps;}
+        public void onNativeMediaError(){mediaErrors.incrementAndGet();}
         public void onNativeStatus(String s){ui.post(()->status.update(s));}
         // UID reception must not wait on MediaCodec or the Surface.
         void start(){
             new Thread(this::decodeLoop,"live-decoder").start();
             new Thread(()->{
                 try {
-                    String result=nativePlay(camera.uid,camera.user,camera.password,hd);
-                    if(running&&!broken&&refreshRequested){
-                        refreshRequested=false;refreshUsed=true;queue.reset();playing=false;
-                        lastCameraPts=-1;clockStartNs=0;clockAdvanceUs=0;firstVideoNs=0;
-                        onNativeStatus("Refreshing delayed live stream…");
+                    String result="";
+                    // Restart only this tile, with bounded retries. Never loop on
+                    // bad logins or unsupported formats; don't restart the grid.
+                    while(running&&!broken){
                         result=nativePlay(camera.uid,camera.user,camera.password,hd);
+                        if(!running||broken)break;
+                        boolean refresh=refreshRequested;
+                        boolean transientFailure=result==null||result.isEmpty()||
+                            result.contains("No video")||result.contains("disconnected")||
+                            result.contains("UID connection failed")||result.contains("UID lookup timed out")||
+                            result.contains("Video request timed out");
+                        int maxRetries=hd?1:2;
+                        if(retries>=maxRetries||(!refresh&&!transientFailure))break;
+                        retries++;refreshRequested=false;refreshUsed|=refresh;
+                        queue.reset();playing=false;
+                        lastCameraPts=-1;clockStartNs=0;clockAdvanceUs=0;
+                        firstVideoNs=0;lastVideoNs=0;
+                        onNativeStatus("Reconnecting camera ("+retries+"/"+maxRetries+")…");
+                        try{Thread.sleep(750L*retries);}catch(InterruptedException e){Thread.currentThread().interrupt();break;}
                     }
                     if(running&&!broken){
-                        if(hd)ui.post(hdFallback);
+                        if(hd){final String why=result==null||result.isEmpty()?"HD stream ended.":result;ui.post(()->hdFallback.update(why));}
                         else onNativeStatus(result==null||result.isEmpty()?"Stream ended. Select Reconnect.":result);
                     }
-                } catch(Throwable e){if(running&&!broken)onNativeStatus("Unexpected connection error. Select Reconnect.");}
+                } catch(Throwable e){if(running&&!broken){if(hd)ui.post(()->hdFallback.update("HD connection error."));else onNativeStatus("Unexpected connection error. Select Reconnect.");}}
                 finally {sourceEnded=true;queue.close();}
             },"uid-receiver").start();
         }
@@ -327,29 +345,33 @@ public class MainActivity extends Activity {
             if(sps!=null&&pps!=null){f.setByteBuffer("csd-0",ByteBuffer.wrap(sps));f.setByteBuffer("csd-1",ByteBuffer.wrap(pps));}
             if(vps&&s&&p)f.setByteBuffer("csd-0",ByteBuffer.wrap(hevc.toByteArray()));
         }
-        // If several decoded frames are already ready, display only the newest.
+        // Drain decoded frames without automatically discarding every output burst.
         private boolean drain() {
             if(codec==null)return false;
-            int latest=-1;
-            for(int i=0;i<20;i++) {
+            boolean displayed=false;
+            for(int i=0;i<12;i++) {
                 int o=codec.dequeueOutputBuffer(info,0);
                 if(o>=0){
-                    if(latest>=0){codec.releaseOutputBuffer(latest,false);droppedOutput++;}
-                    latest=o;
+                    long now=System.nanoTime();
+                    // PTS tracks local monotonic receive/feed time, not wall clock.
+                    // Avoid flushing every output when a short burst arrives.
+                    // If decoding itself is >900ms late, skip the stale output.
+                    if(info.presentationTimeUs>0 && now/1000-info.presentationTimeUs>900_000L){
+                        codec.releaseOutputBuffer(o,false);droppedOutput++;continue;
+                    }
+                    codec.releaseOutputBuffer(o,true);
+                    displayed=true;rendered++;lastRenderNs=now;stallShown=false;
                 } else if(o==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED||o==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED)continue;
                 else break;
             }
-            if(latest<0)return false;
-            codec.releaseOutputBuffer(latest,true);
-            rendered++;
-            if(!playing){playing=true;onNativeStatus("");}
-            return true;
+            if(displayed&&!playing){playing=true;onNativeStatus("");}
+            return displayed;
         }
         private void configure(LiveQueue.Frame f) throws Exception {
             releaseCodec();
             String mime=f.codec==264?MediaFormat.MIMETYPE_VIDEO_AVC:MediaFormat.MIMETYPE_VIDEO_HEVC;
             MediaFormat format=MediaFormat.createVideoFormat(mime,f.width,f.height);
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(262144,Math.min(8*1024*1024,f.width*f.height)));
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(262144,Math.min(16*1024*1024,f.width*f.height)));
             format.setInteger(MediaFormat.KEY_PRIORITY,0);
             setCodecData(format,f.data,f.codec);
             if(hd){
@@ -375,7 +397,7 @@ public class MainActivity extends Activity {
             drain();
             if(waitKey&&!f.key)return;
             int index=-1;
-            long end=System.nanoTime()+40_000_000L;
+            long end=System.nanoTime()+100_000_000L;
             while(running&&index<0&&System.nanoTime()<end){
                 index=codec.dequeueInputBuffer(3000);
                 if(index<0)drain();
@@ -397,13 +419,17 @@ public class MainActivity extends Activity {
             float dt=elapsed/1e9f;
             int input=inputFrames.getAndSet(0),out=rendered,dropped=queue.takeDrops()+droppedOutput;
             rendered=0;droppedOutput=0;reportTime=now;
-            if(input>0||out>0){
-                long advance=sourceAdvanceUs.getAndSet(0), bytes=inputBytes.getAndSet(0);
-                int samples=sourceSamples.getAndSet(0);
-                String speed=samples>=2?String.format(Locale.US," · %.1fx source",advance/(dt*1_000_000.0)):"";
-                String line=String.format(Locale.US,"%s · %.0f kbps\n%.0f in · %.0f out fps%s%s",connectionMode,bytes*8/(dt*1000),input/dt,out/dt,dropped>0?" · "+dropped+" dropped":"",speed);
-                ui.post(()->{if(running)stats.update(line);});
-            }
+            long advance=sourceAdvanceUs.getAndSet(0), bytes=inputBytes.getAndSet(0);
+            int samples=sourceSamples.getAndSet(0), errors=mediaErrors.getAndSet(0);
+            String speed=samples>=2?String.format(Locale.US," · %.1fx source",advance/(dt*1_000_000.0)):"";
+            String line=String.format(Locale.US,"%s · %.0f kbps\n%.0f in · %.0f out fps%s",connectionMode,bytes*8/(dt*1000),input/dt,out/dt,speed);
+            if(sourceWidth>0&&sourceHeight>0)line+="\n"+sourceWidth+"×"+sourceHeight+(sourceCodec>0?" · H"+sourceCodec:"")+(sourceFps>0?" · "+sourceFps+" hdr fps":"");
+            if(dropped>0||errors>0||retries>0)line+="\n"+dropped+" drops · "+errors+" media errors · "+retries+" retries";
+            long last=lastVideoNs;
+            if(last>0&&now-last>2_000_000_000L)line+=String.format(Locale.US,"\nNo input %.1fs",(now-last)/1e9);
+            else if(last>0&&lastRenderNs>0&&now-lastRenderNs>2_000_000_000L)line+="\nDecoder stalled";
+            final String display=line;
+            ui.post(()->{if(running)stats.update(display);});
         }
         private void decodeLoop(){
             try {
@@ -413,18 +439,26 @@ public class MainActivity extends Activity {
                     if(f!=null)feed(f);
                     else queue.waitForData(8);
                     reportStats();
-                    if(hd&&!playing&&firstVideoNs>0&&System.nanoTime()-firstVideoNs>12_000_000_000L)throw new IllegalStateException("HD startup timeout");
+                    long now=System.nanoTime();
+                    if(playing&&!stallShown&&lastRenderNs>0&&now-lastRenderNs>2_500_000_000L){
+                        stallShown=true;playing=false;
+                        onNativeStatus(lastVideoNs>0&&now-lastVideoNs>2_000_000_000L?"Waiting for live data…":"Waiting for decoder…");
+                    }
+                    if(firstVideoNs>0&&now-firstVideoNs>12_000_000_000L&&lastVideoNs>0&&now-lastVideoNs<2_000_000_000L&&
+                        (lastRenderNs==0||now-lastRenderNs>8_000_000_000L))throw new IllegalStateException("Decoder stalled");
                 }
             }catch(InterruptedException e){Thread.currentThread().interrupt();}
             catch(Throwable e){
                 if(running&&!sourceEnded){
-                    broken=true;if(hd)ui.post(hdFallback);else ui.post(()->status.update("Video decoder unavailable ("+e.getClass().getSimpleName()+"). Try fewer cameras or SD."));
+                    broken=true;if(hd)ui.post(()->hdFallback.update("HD decoder stalled or unsupported ("+e.getClass().getSimpleName()+")."));else ui.post(()->status.update("Video decoder unavailable ("+e.getClass().getSimpleName()+"). Try fewer cameras or SD."));
                 }
             }finally {running=false;queue.close();releaseCodec();surface.release();}
         }
         public boolean onNativeFrame(byte[] data,int w,int h,int kind,boolean key,long cameraPts) {
             if(!running||sourceEnded)return false;
-            if(firstVideoNs==0)firstVideoNs=System.nanoTime();
+            long arrival=System.nanoTime();
+            if(firstVideoNs==0)firstVideoNs=arrival;
+            lastVideoNs=arrival;sourceWidth=w;sourceHeight=h;sourceCodec=kind;
             inputFrames.incrementAndGet();
             inputBytes.addAndGet(data.length);
             // Camera timestamps are unsigned 32-bit microseconds, not wall time.
@@ -439,7 +473,7 @@ public class MainActivity extends Activity {
             // Only refresh once per SD session after sustained drift. This is
             // relative camera-clock drift, not a measurement of absolute delay.
             long wallUs=(now-clockStartNs)/1000;
-            if(!hd&&!refreshUsed&&wallUs>15_000_000L&&clockAdvanceUs>0&&wallUs-clockAdvanceUs>9_000_000L){
+            if(!hd&&!refreshUsed&&wallUs>20_000_000L&&clockAdvanceUs>0&&wallUs-clockAdvanceUs>12_000_000L){
                 refreshRequested=true;return false;
             }
             queue.offer(data,w,h,kind,key,System.nanoTime());
@@ -447,3 +481,4 @@ public class MainActivity extends Activity {
         }
     }
 }
+

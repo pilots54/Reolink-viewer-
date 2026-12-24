@@ -33,7 +33,7 @@ body = body.replace(marker, marker + '''
         // Request room for incoming UDP bursts before the reliable protocol
         // sees them. The OS may clamp the size; do not fail a camera login
         // if the option is denied.
-        let _ = socket2::SockRef::from(stream.as_ref()).set_recv_buffer_size(2 * 1024 * 1024);
+        let _ = socket2::SockRef::from(stream.as_ref()).set_recv_buffer_size(4 * 1024 * 1024);
 ''')
 # Keep the reliable stream bounded, but always admit its missing head packet.
 # Without this exception, a full reorder buffer can remain stalled forever.
@@ -73,6 +73,43 @@ body = body.replace(old, '''match socket_out_tx.try_send(packet) {
                                     Err(e) => return Err(Error::BcUdpDropReceiver(BcUdpDropReceiverKind::SendFailed(format!("{e:?}")))),
                                 }''')
 
+# v0.5: build ACK bitmaps on a fixed cadence instead of scanning a sparse
+# reorder map for every UDP datagram (or twice for every in-order packet).
+# The existing 10 ms ACK sender reads the latest snapshot, and the refresh
+# tick runs even when a burst ends. Never acknowledge missing bytes.
+old = "const REORDER_CAP: usize = 1024;"
+assert body.count(old) == 1
+body = body.replace(old, "const REORDER_CAP: usize = 2048;")
+old = "channel::<(BcUdp, SocketAddr)>(500)"
+assert body.count(old) == 1
+body = body.replace(old, "channel::<(BcUdp, SocketAddr)>(2048)")
+old = "let (thread_stream, inner_stream) = channel(100);"
+assert body.count(old) == 1
+body = body.replace(old, "let (thread_stream, inner_stream) = channel(256);")
+old = "resend_interval: Interval,"
+assert body.count(old) == 1
+body = body.replace(old, old + "\n\tack_refresh_interval: Interval,")
+old = "resend_interval: interval(Duration::from_millis(500)),"
+assert body.count(old) == 1
+body = body.replace(old, "ack_refresh_interval: { let mut t = interval(Duration::from_millis(5)); t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); t },\n\t\t\t" + old)
+old = "_ = self.resend_interval.tick() => {"
+assert body.count(old) == 1
+body = body.replace(old, "_ = self.ack_refresh_interval.tick() => { self.ack_tx.send_replace(self.flow.build_send_ack()); Ok(()) },\n\t\t\t" + old)
+old = "if self.flow.handle_data(data) {\n\t\t\t\t\t\t\t\tself.ack_tx.send_replace(self.flow.build_send_ack());\n\t\t\t\t\t\t\t}"
+assert body.count(old) == 1
+body = body.replace(old, "self.flow.handle_data(data);")
+old = "self.thread_stream.feed(Ok(contiguous.concat())).await?;\n            self.ack_tx.send_replace(self.flow.build_send_ack());"
+assert body.count(old) == 1
+body = body.replace(old, "self.thread_stream.feed(Ok(contiguous.concat())).await?;")
+# ACKs are periodic snapshots; if a socket queue is temporarily full,
+# skip a redundant snapshot rather than blocking and queuing stale ACKs.
+old = "ack_socket_in_tx.send(ack_packet).await?;"
+assert body.count(old) == 1
+body = body.replace(old, """match ack_socket_in_tx.try_send(ack_packet) {
+                            Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {},
+                            Err(e) => return Err(Error::BcUdpDropReceiver(BcUdpDropReceiverKind::SendFailed(format!("{e:?}")))),
+                        }""")
+
 # Regression tests run against the exact patched upstream implementation.
 body += '''
 #[cfg(test)]
@@ -89,6 +126,20 @@ mod viewer_v4_udp_tests {
         assert_eq!(flow.drain_contiguous().len(), REORDER_CAP + 1);
     }
     #[test]
+    fn gap_ack_never_acknowledges_missing_bytes() {
+        let mut flow = UdpFlowState::new(5, 7);
+        assert!(flow.handle_data(packet(0)));
+        flow.drain_contiguous();
+        assert!(flow.handle_data(packet(2)));
+        assert!(flow.handle_data(packet(4)));
+        let ack = flow.build_send_ack();
+        assert_eq!(ack.packet_id, 0);
+        assert_eq!(ack.payload, vec![0, 1, 0, 1]);
+        assert!(flow.handle_data(packet(1)));
+        assert_eq!(flow.drain_contiguous().len(), 2);
+        assert_eq!(flow.build_send_ack().packet_id, 2);
+    }
+    #[test]
     fn initial_ack_and_bitmap_fit_mtu() {
         let mut flow = UdpFlowState::new(5, 7);
         assert!(flow.handle_data(packet(0)));
@@ -102,3 +153,4 @@ mod viewer_v4_udp_tests {
 source.write_text(body)
 manifest.write_text(manifest.read_text() + patch)
 print("Prepared pinned UID core with UDP receive buffer tuning")
+
