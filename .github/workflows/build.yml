@@ -15,6 +15,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Test bounded live frame queue
+        run: |
+          mkdir -p /tmp/viewer-tests
+          javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/LiveQueue.java tests/LiveQueueTest.java
+          java -cp /tmp/viewer-tests com.pilots54.viewer.LiveQueueTest
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -52,17 +57,17 @@ jobs:
       - name: Verify and stage APK
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-beta.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-beta.apk
-          unzip -l release/ReolinkViewer-beta.apk | grep 'lib/.*libviewer_uid.so'
+          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-LowLatency.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-LowLatency.apk
+          unzip -l release/ReolinkViewer-LowLatency.apk | grep 'lib/.*libviewer_uid.so'
           cp native/Cargo.lock release/Cargo.lock
-          cd release && sha256sum ReolinkViewer-beta.apk > SHA256SUMS.txt
+          cd release && sha256sum ReolinkViewer-LowLatency.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ReolinkViewer-beta
+          name: ReolinkViewer-LowLatency
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.1.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-beta.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV beta ${GITHUB_RUN_NUMBER}" --notes 'Experimental UID playback. Device testing required. No camera information is included. First test one camera, then add the others. Debug-signed test APK.' --prerelease
+          gh release create "v0.2.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-LowLatency.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV low-latency beta ${GITHUB_RUN_NUMBER}" --notes 'Experimental lower-latency UID playback. Installs alongside the original beta; add a camera again and compare SD performance on one feed. Per-tile input/output frame-rate counters. Debug-signed test APK; device testing required.' --prerelease

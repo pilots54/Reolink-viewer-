@@ -25,6 +25,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends Activity {
     private static final int BG=0xff09131e, PANEL=0xff15283a, INK=0xffe6f0fa, MUTED=0xffa2b6c6, ACCENT=0xff4cdbc2;
@@ -93,7 +94,7 @@ public class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20),dp(15),dp(20),dp(14)); root.setBackgroundColor(BG);
         LinearLayout bar=new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title=label(full<0?"Reolink Viewer":"Live camera",21,INK);
+        TextView title=label(full<0?"Reolink Viewer · Live":"Live camera",21,INK);
         title.setTypeface(null,android.graphics.Typeface.BOLD);
         bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         Button first;
@@ -222,7 +223,7 @@ public class MainActivity extends Activity {
             .setPositiveButton("OK",null).show();
     }
     private final class Tile {
-        final FrameLayout frame; final TextureView texture; final TextView status;
+        final FrameLayout frame; final TextureView texture; final TextView status; final TextView stats;
         Session session; boolean disposed=false;
         Tile(CameraStore.Camera camera,boolean high,Runnable tap) {
             frame=new FrameLayout(MainActivity.this);frame.setBackground(focusBg(true));frame.setPadding(dp(3),dp(3),dp(3),dp(3));
@@ -234,13 +235,15 @@ public class MainActivity extends Activity {
             FrameLayout.LayoutParams middle=new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER);frame.addView(status,middle);
             TextView name=label(camera.name,14,INK);name.setPadding(dp(9),dp(5),dp(9),dp(5));name.setBackgroundColor(0xd0122939);
             frame.addView(name,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+            stats=label("",12,INK); stats.setPadding(dp(6),dp(3),dp(6),dp(3)); stats.setBackgroundColor(0xaa09131e);
+            frame.addView(stats,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT)); stats.setVisibility(View.GONE);
             texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
                 @Override public void onSurfaceTextureAvailable(SurfaceTexture tex,int w,int h){
                     if(disposed)return;
                     if(!NATIVE_OK){status.setText("UID engine unavailable on this device");return;}
                     session=new Session(camera,new Surface(tex),high,s->{
                         if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
-                    });
+                    },line->{if(!disposed){stats.setText(line);stats.setVisibility(View.VISIBLE);}});
                     session.start();
                 }
                 @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
@@ -253,24 +256,34 @@ public class MainActivity extends Activity {
     private interface Status { void update(String text); }
     public static final class Session {
         private final CameraStore.Camera camera; private final Surface surface; private final boolean hd;
-        private final Status status; private final Handler ui=new Handler(Looper.getMainLooper());
-        private volatile boolean running=true; private MediaCodec codec; private int codecKind,width,height;
-        private boolean playing=false,waitKey=true,broken=false;
-        private long pts=0; private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-        Session(CameraStore.Camera c,Surface s,boolean high,Status listener){camera=c;surface=s;hd=high;status=listener;}
+        private final Status status, stats; private final Handler ui=new Handler(Looper.getMainLooper());
+        private volatile boolean running=true,sourceEnded=false,broken=false;
+        private MediaCodec codec; private int codecKind,width,height;
+        private boolean playing=false,waitKey=true;
+        private long pts=0;
+        private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+        private final LiveQueue queue=new LiveQueue();
+        private final AtomicInteger inputFrames=new AtomicInteger();
+        private int rendered=0, droppedOutput=0;
+        private long reportTime=System.nanoTime();
+        Session(CameraStore.Camera c,Surface s,boolean high,Status listener,Status statistics){
+            camera=c;surface=s;hd=high;status=listener;stats=statistics;
+        }
         private native String nativePlay(String uid,String username,String password,boolean hd);
         public boolean isRunning(){return running;}
-        public void onNativeStatus(String s){ui.post(()->{if(running)status.update(s);});}
+        public void onNativeStatus(String s){ui.post(()->status.update(s));}
+        // UID reception must not wait on MediaCodec or the Surface.
         void start(){
+            new Thread(this::decodeLoop,"live-decoder").start();
             new Thread(()->{
                 try {
                     String result=nativePlay(camera.uid,camera.user,camera.password,hd);
                     if(running&&!broken)onNativeStatus(result==null||result.isEmpty()?"Stream ended. Select Reconnect.":result);
                 } catch(Throwable e){if(running&&!broken)onNativeStatus("Unexpected connection error. Select Reconnect.");}
-                finally {releaseCodec();surface.release();}
-            },"uid-stream").start();
+                finally {sourceEnded=true;queue.close();}
+            },"uid-receiver").start();
         }
-        void stop(){running=false;}
+        void stop(){running=false;queue.close();}
         private void releaseCodec(){
             if(codec!=null){try{codec.stop();}catch(Exception ignored){}try{codec.release();}catch(Exception ignored){}codec=null;}
         }
@@ -297,49 +310,98 @@ public class MainActivity extends Activity {
             if(sps!=null&&pps!=null){f.setByteBuffer("csd-0",ByteBuffer.wrap(sps));f.setByteBuffer("csd-1",ByteBuffer.wrap(pps));}
             if(vps&&s&&p)f.setByteBuffer("csd-0",ByteBuffer.wrap(hevc.toByteArray()));
         }
+        // If several decoded frames are already ready, display only the newest.
         private boolean drain() {
-            boolean output=false;
-            while(true) {
+            if(codec==null)return false;
+            int latest=-1;
+            for(int i=0;i<20;i++) {
                 int o=codec.dequeueOutputBuffer(info,0);
-                if(o>=0){codec.releaseOutputBuffer(o,true);output=true;}
-                else if(o==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED||o==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED)continue;
+                if(o>=0){
+                    if(latest>=0){codec.releaseOutputBuffer(latest,false);droppedOutput++;}
+                    latest=o;
+                } else if(o==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED||o==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED)continue;
                 else break;
             }
-            return output;
+            if(latest<0)return false;
+            codec.releaseOutputBuffer(latest,true);
+            rendered++;
+            if(!playing){playing=true;onNativeStatus("");}
+            return true;
+        }
+        private void configure(LiveQueue.Frame f) throws Exception {
+            releaseCodec();
+            String mime=f.codec==264?MediaFormat.MIMETYPE_VIDEO_AVC:MediaFormat.MIMETYPE_VIDEO_HEVC;
+            MediaFormat format=MediaFormat.createVideoFormat(mime,f.width,f.height);
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(262144,Math.min(8*1024*1024,f.width*f.height)));
+            format.setInteger(MediaFormat.KEY_PRIORITY,0);
+            setCodecData(format,f.data,f.codec);
+            codec=MediaCodec.createDecoderByType(mime);
+            if(android.os.Build.VERSION.SDK_INT>=30){
+                try {
+                    if(codec.getCodecInfo().getCapabilitiesForType(mime).isFeatureSupported("low-latency"))
+                        format.setInteger("low-latency",1);
+                }catch(Exception ignored){}
+            }
+            codec.configure(format,surface,null,0);codec.start();
+            codecKind=f.codec;width=f.width;height=f.height;waitKey=true;
+        }
+        private void feed(LiveQueue.Frame f) throws Exception {
+            if(f.width<=0||f.height<=0||f.width>8192||f.height>8192)throw new IllegalArgumentException();
+            if(f.reset||codec==null||codecKind!=f.codec||width!=f.width||height!=f.height){
+                if(!f.key){queue.reset();waitKey=true;return;}
+                configure(f);
+            }
+            drain();
+            if(waitKey&&!f.key)return;
+            int index=-1;
+            long end=System.nanoTime()+40_000_000L;
+            while(running&&index<0&&System.nanoTime()<end){
+                index=codec.dequeueInputBuffer(3000);
+                if(index<0)drain();
+            }
+            if(index<0){queue.reset();releaseCodec();waitKey=true;return;}
+            ByteBuffer input=codec.getInputBuffer(index);
+            if(input==null||f.data.length>input.capacity()){
+                queue.reset();releaseCodec();waitKey=true;return;
+            }
+            input.clear();input.put(f.data);
+            pts=Math.max(pts+1,System.nanoTime()/1000);
+            codec.queueInputBuffer(index,0,f.data.length,pts,f.key?MediaCodec.BUFFER_FLAG_KEY_FRAME:0);
+            waitKey=false;
+            drain();
+        }
+        private void reportStats(){
+            long now=System.nanoTime();long elapsed=now-reportTime;
+            if(elapsed<2_000_000_000L)return;
+            float dt=elapsed/1e9f;
+            int input=inputFrames.getAndSet(0),out=rendered,dropped=queue.takeDrops()+droppedOutput;
+            rendered=0;droppedOutput=0;reportTime=now;
+            if(input>0||out>0){
+                String line=String.format(Locale.US,"%.0f in · %.0f out fps%s",input/dt,out/dt,dropped>0?" · "+dropped+" dropped":"");
+                ui.post(()->{if(running)stats.update(line);});
+            }
+        }
+        private void decodeLoop(){
+            try {
+                while(running&&!sourceEnded&&surface.isValid()){
+                    drain();
+                    LiveQueue.Frame f=queue.poll(System.nanoTime());
+                    if(f!=null)feed(f);
+                    else queue.waitForData(8);
+                    reportStats();
+                }
+            }catch(InterruptedException e){Thread.currentThread().interrupt();}
+            catch(Throwable e){
+                if(running&&!sourceEnded){
+                    broken=true;ui.post(()->status.update("Video decoder unavailable. Try fewer cameras or SD."));
+                }
+            }finally {running=false;queue.close();releaseCodec();surface.release();}
         }
         public boolean onNativeFrame(byte[] data,int w,int h,int kind,boolean key,long cameraPts) {
-            if(!running||!surface.isValid())return false;
-            try{
-                if(w<=0||h<=0||w>8192||h>8192)throw new IllegalArgumentException();
-                if(codec==null||codecKind!=kind||width!=w||height!=h){
-                    if(!key)return true;
-                    releaseCodec();
-                    String mime=kind==264?MediaFormat.MIMETYPE_VIDEO_AVC:MediaFormat.MIMETYPE_VIDEO_HEVC;
-                    MediaFormat format=MediaFormat.createVideoFormat(mime,w,h);
-                    format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(262144,Math.min(8*1024*1024,w*h)));
-                    setCodecData(format,data,kind);
-                    codec=MediaCodec.createDecoderByType(mime);codec.configure(format,surface,null,0);codec.start();
-                    codecKind=kind;width=w;height=h;waitKey=true;
-                }
-                boolean output=drain();
-                if(waitKey&&!key)return true;
-                int index=codec.dequeueInputBuffer(35000);
-                if(index<0){waitKey=true;return true;}
-                ByteBuffer input=codec.getInputBuffer(index);
-                if(input==null||data.length>input.capacity()) {
-                    codec.queueInputBuffer(index,0,0,pts,0);waitKey=true;return true;
-                }
-                input.clear();input.put(data);
-                pts=Math.max(pts+1,System.nanoTime()/1000);
-                codec.queueInputBuffer(index,0,data.length,pts,key?MediaCodec.BUFFER_FLAG_KEY_FRAME:0);
-                waitKey=false;
-                output|=drain();
-                if(output&&!playing){playing=true;onNativeStatus("");}
-                return true;
-            }catch(Exception e){
-                if(running){broken=true;onNativeStatus("Video decoder unavailable. Try fewer cameras or SD.");}
-                return false;
-            }
+            if(!running||sourceEnded)return false;
+            inputFrames.incrementAndGet();
+            queue.offer(data,w,h,kind,key,System.nanoTime());
+            return true;
         }
     }
 }

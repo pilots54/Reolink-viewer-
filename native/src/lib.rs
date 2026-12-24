@@ -54,7 +54,7 @@ async fn play(env: &mut JNIEnv<'_>, cb: &JObject<'_>, uid: String, username: Str
         if !active(env, cb) { return Ok(()); }
         status(env, cb, "Opening live video…");
         let stream_kind = if hd { StreamKind::Main } else { StreamKind::Sub };
-        let mut stream = tokio::time::timeout(Duration::from_secs(20), cam.start_video(stream_kind, 30, false))
+        let mut stream = tokio::time::timeout(Duration::from_secs(20), cam.start_video(stream_kind, 12, false))
             .await.map_err(|_| "Video request timed out.")?
             .map_err(|_| "Camera refused live video. Try the low-bandwidth stream.")?;
         let mut w = if hd {1920} else {640};
