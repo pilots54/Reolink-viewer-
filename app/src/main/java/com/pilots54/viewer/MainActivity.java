@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.pilots54.viewer;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.graphics.Color;
+import android.graphics.SurfaceTexture;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.content.res.ColorStateList;
+import android.media.MediaCodec;
+import android.media.MediaFormat;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.Surface;
+import android.view.TextureView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.*;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Locale;
+
+public class MainActivity extends Activity {
+    private static final int BG=0xff09131e, PANEL=0xff15283a, INK=0xffe6f0fa, MUTED=0xffa2b6c6, ACCENT=0xff4cdbc2;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private CameraStore store;
+    private ArrayList<CameraStore.Camera> cameras=new ArrayList<>();
+    private final ArrayList<Tile> tiles=new ArrayList<>();
+    private int count=1,page=0, full=-1;
+    private boolean hd=false, started=false;
+    private static final boolean NATIVE_OK;
+    static {
+        boolean ok;
+        try { System.loadLibrary("viewer_uid"); ok=true; } catch(UnsatisfiedLinkError e) { ok=false; }
+        NATIVE_OK=ok;
+    }
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        store=new CameraStore(this);
+        try { cameras=store.load(); } catch(Exception e) { toast("Could not open encrypted camera list. Storage has not been reset."); }
+        count=store.count();
+    }
+    @Override protected void onStart() {
+        super.onStart(); started=true; render();
+    }
+    @Override protected void onStop() {
+        started=false; stopTiles(); super.onStop();
+    }
+    @Override public void onBackPressed() {
+        if(full!=-1) { full=-1; hd=false; render(); } else super.onBackPressed();
+    }
+    private int dp(float x) { return Math.round(x*getResources().getDisplayMetrics().density); }
+    private void toast(String s) { Toast.makeText(this,s,Toast.LENGTH_LONG).show(); }
+    private GradientDrawable shape(int color,int stroke,float radius) {
+        GradientDrawable d=new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius));
+        if(stroke!=0) d.setStroke(dp(2),stroke);
+        return d;
+    }
+    private StateListDrawable focusBg(boolean tile) {
+        StateListDrawable d=new StateListDrawable();
+        d.addState(new int[]{android.R.attr.state_focused},shape(tile?0xff081621:0xff245465,ACCENT,8));
+        d.addState(new int[]{android.R.attr.state_pressed},shape(0xff295b69,ACCENT,8));
+        d.addState(new int[]{},shape(tile?0xff040b12:PANEL,0xff294051,8));
+        return d;
+    }
+    private TextView label(String s,int size,int color) {
+        TextView v=new TextView(this); v.setText(s); v.setTextColor(color); v.setTextSize(size);
+        return v;
+    }
+    private Button button(String text,Runnable r) {
+        Button b=new Button(this); b.setText(text); b.setTextColor(INK); b.setTextSize(14); b.setAllCaps(false);
+        b.setMinimumHeight(dp(42)); b.setMinHeight(dp(42)); b.setPadding(dp(13),0,dp(13),0);
+        b.setBackground(focusBg(false)); b.setFocusable(true); b.setOnClickListener(v->r.run()); return b;
+    }
+    private void addButton(LinearLayout bar,Button b) {
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,dp(44)); p.setMargins(dp(5),0,0,0); bar.addView(b,p);
+    }
+    private void stopTiles() { for(Tile tile:tiles) tile.stop(); tiles.clear(); }
+    private ArrayList<Integer> selected() {
+        ArrayList<Integer> list=new ArrayList<>(); for(int i=0;i<cameras.size();i++) if(cameras.get(i).selected)list.add(i); return list;
+    }
+    private void render() {
+        if(!started) return;
+        stopTiles();
+        LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20),dp(15),dp(20),dp(14)); root.setBackgroundColor(BG);
+        LinearLayout bar=new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title=label(full<0?"Reolink Viewer":"Live camera",21,INK);
+        title.setTypeface(null,android.graphics.Typeface.BOLD);
+        bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        Button first;
+        if(full>=0) {
+            first=button("← Grid",()->{full=-1;hd=false;render();}); addButton(bar,first);
+            addButton(bar,button(hd?"Quality: HD":"Quality: SD",()->{hd=!hd;render();}));
+            addButton(bar,button("Reconnect",this::render));
+        } else {
+            first=button("Cameras ("+cameras.size()+"/12)",this::manageCameras); addButton(bar,first);
+            addButton(bar,button("Select",this::chooseCameras));
+            addButton(bar,button("Layout: "+count,this::chooseLayout));
+            ArrayList<Integer> active=selected(); int pages=Math.max(1,(active.size()+count-1)/count);
+            page=Math.max(0,Math.min(page,pages-1));
+            if(pages>1) addButton(bar,button("Page "+(page+1)+"/"+pages,()->{page=(page+1)%pages;render();}));
+            addButton(bar,button("Reconnect",this::render)); addButton(bar,button("Help",this::help));
+        }
+        root.addView(bar,new LinearLayout.LayoutParams(-1,dp(49)));
+        TextView sub=label(full>=0?(hd?"Clear stream · may exceed device decoder capacity":"Fluent substream · remote UID connection"):
+            "UID remote viewing   •   "+selected().size()+" selected   •   "+count+" visible at a time",13,MUTED);
+        LinearLayout.LayoutParams subParams=new LinearLayout.LayoutParams(-1,-2);
+        subParams.setMargins(0,dp(4),0,dp(9)); root.addView(sub,subParams);
+        ArrayList<Integer> shown=new ArrayList<>();
+        if(full>=0 && full<cameras.size()) shown.add(full);
+        if(full<0) {
+            ArrayList<Integer> active=selected(); int offset=page*count;
+            for(int i=offset;i<Math.min(offset+count,active.size());i++) shown.add(active.get(i));
+        }
+        if(shown.isEmpty()) {
+            LinearLayout empty=new LinearLayout(this); empty.setOrientation(LinearLayout.VERTICAL); empty.setGravity(Gravity.CENTER);
+            TextView headline=label(cameras.isEmpty()?"Add your first camera":"No cameras selected",27,INK); empty.addView(headline);
+            TextView info=label(cameras.isEmpty()?"Use the UID from Device Info and your camera's own login.":"Choose which saved cameras to watch.",15,MUTED);
+            info.setPadding(0,dp(10),0,dp(20)); empty.addView(info);
+            empty.addView(button(cameras.isEmpty()?"Add camera":"Select cameras",cameras.isEmpty()?()->editCamera(-1):this::chooseCameras));
+            root.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
+        } else {
+            int slots=full>=0?1:count; int cols=slots<=2?slots:slots<=4?2:slots<=6?3:slots<=9?3:4;
+            int rows=(slots+cols-1)/cols;
+            GridLayout grid=new GridLayout(this); grid.setColumnCount(cols); grid.setRowCount(rows);
+            grid.setUseDefaultMargins(false);
+            for(int i=0;i<rows*cols;i++){
+                View child;
+                if(i<shown.size()) {
+                    int idx=shown.get(i);
+                    Tile tile=new Tile(cameras.get(idx),full>=0 && hd,()->{if(full<0){full=idx;hd=false;render();}});
+                    tiles.add(tile); child=tile.frame;
+                } else {
+                    FrameLayout blank=new FrameLayout(this); blank.setBackground(shape(0xff0c1a26,0xff1b3242,8));
+                    if(i<slots) { TextView note=label("No camera selected",13,MUTED); note.setGravity(Gravity.CENTER); blank.addView(note,new FrameLayout.LayoutParams(-1,-1)); }
+                    child=blank;
+                }
+                GridLayout.LayoutParams p=new GridLayout.LayoutParams(GridLayout.spec(i/cols,1,1f),GridLayout.spec(i%cols,1,1f));
+                p.width=0;p.height=0;p.setMargins(dp(4),dp(4),dp(4),dp(4));p.setGravity(Gravity.FILL); grid.addView(child,p);
+            }
+            root.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
+        }
+        TextView footer=label(full>=0?"Back returns to the grid. If HD fails, select SD.":"D-pad: navigate   •   OK: enlarge camera   •   Start with 1 camera, then increase layout size.",12,MUTED);
+        footer.setPadding(0,dp(8),0,0); root.addView(footer);
+        setContentView(root); first.requestFocus();
+    }
+    private boolean save() {
+        if(store.save(cameras,count)) return true;
+        toast("Could not save safely to device storage. Check storage and retry."); return false;
+    }
+    private void manageCameras() {
+        ArrayList<String> options=new ArrayList<>();
+        options.add(cameras.size()<12?"+ Add camera":"12 cameras saved (limit reached)");
+        for(CameraStore.Camera camera:cameras) options.add(camera.name+(camera.selected?" · selected":""));
+        new AlertDialog.Builder(this).setTitle("Manage cameras").setItems(options.toArray(new String[0]),(d,i)->{
+            if(i==0 && cameras.size()>=12) { toast("Remove an existing camera first."); return; }
+            editCamera(i-1);
+        }).setNegativeButton("Close",null).show();
+    }
+    private EditText field(LinearLayout form,String caption,String value,int type) {
+        TextView title=label(caption,14,MUTED); title.setPadding(0,dp(7),0,0);form.addView(title);
+        EditText e=new EditText(this);e.setText(value); e.setInputType(type);e.setSingleLine(true);
+        e.setTextColor(INK);e.setSelectAllOnFocus(true);form.addView(e,new LinearLayout.LayoutParams(-1,-2)); return e;
+    }
+    private void editCamera(int index) {
+        CameraStore.Camera old=index>=0?cameras.get(index):null;
+        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(22),dp(5),dp(22),dp(10));
+        EditText name=field(form,"Camera name",old==null?"":old.name,InputType.TYPE_CLASS_TEXT);
+        EditText uid=field(form,"Device UID (from Reolink Device Info)",old==null?"":old.uid,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        EditText user=field(form,"Camera username (not your Reolink account email)",old==null?"admin":old.user,InputType.TYPE_CLASS_TEXT);
+        EditText pass=field(form,"Camera password",old==null?"":old.password,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        ScrollView scroll=new ScrollView(this);scroll.addView(form);
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(old==null?"Add remote camera":"Edit "+old.name)
+            .setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save & view",null);
+        if(old!=null)builder.setNeutralButton("Remove",(d,w)->new AlertDialog.Builder(this).setTitle("Remove "+old.name+"?")
+            .setMessage("This removes only the saved connection from the Fire TV.").setNegativeButton("Cancel",null)
+            .setPositiveButton("Remove",(a,b)->{cameras.remove(index); if(!save()){cameras.add(index,old);return;}full=-1;page=0;render();}).show());
+        AlertDialog dialog=builder.create();
+        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String n=name.getText().toString().trim(), id=uid.getText().toString().trim().toUpperCase(Locale.ROOT);
+            String u=user.getText().toString().trim(), p=pass.getText().toString();
+            if(n.isEmpty()){name.setError("Enter a name");return;}
+            if(!id.matches("[A-Z0-9]{10,40}")){uid.setError("Enter the UID from Device Info (letters/numbers)");return;}
+            if(u.isEmpty()){user.setError("Enter camera username");return;}
+            for(int i=0;i<cameras.size();i++) if(i!=index&&cameras.get(i).uid.equals(id)){uid.setError("Camera already saved");return;}
+            CameraStore.Camera next=new CameraStore.Camera(n,id,u,p,old==null||old.selected);
+            if(old==null){if(cameras.size()>=12)return;cameras.add(next);}else cameras.set(index,next);
+            if(!save()){if(old==null)cameras.remove(cameras.size()-1);else cameras.set(index,old);return;}
+            dialog.dismiss(); full=-1; page=0; render();
+        }));
+        dialog.show();
+    }
+    private void chooseCameras() {
+        if(cameras.isEmpty()){editCamera(-1);return;}
+        String[] names=new String[cameras.size()]; boolean[] checks=new boolean[cameras.size()];
+        for(int i=0;i<cameras.size();i++){names[i]=cameras.get(i).name;checks[i]=cameras.get(i).selected;}
+        new AlertDialog.Builder(this).setTitle("Select cameras to watch").setMultiChoiceItems(names,checks,(d,i,on)->checks[i]=on)
+            .setNegativeButton("Cancel",null).setPositiveButton("Apply",(d,w)->{
+                boolean[] previous=new boolean[cameras.size()];
+                for(int i=0;i<checks.length;i++){previous[i]=cameras.get(i).selected;cameras.get(i).selected=checks[i];}
+                if(!save()){for(int i=0;i<checks.length;i++)cameras.get(i).selected=previous[i];return;} page=0;render();
+            }).show();
+    }
+    private void chooseLayout() {
+        String[] choices=new String[12];for(int i=0;i<12;i++)choices[i]=(i+1)+(i==0?" camera":" cameras");
+        new AlertDialog.Builder(this).setTitle("How many cameras at once?").setSingleChoiceItems(choices,count-1,(d,i)->{
+            int previous=count;count=i+1;if(!save()){count=previous;return;}d.dismiss();page=0;render();
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private void help() {
+        new AlertDialog.Builder(this).setTitle("About this beta")
+            .setMessage("1. Find each camera's UID in the Reolink app's Device Info.\n2. Use its device username and password, not a cloud account.\n3. UID must be enabled; no port forwarding is required.\n4. Test one camera in SD first. Increase the layout when playback is stable.\n\nThis is an unofficial preview. UID support uses bairelay-neolink-core (AGPL-3.0-or-later). Camera credentials are stored locally using Android Keystore encryption. No recording or audio in this beta.\n\nSource: github.com/pilots54/Reolink-viewer-")
+            .setPositiveButton("OK",null).show();
+    }
+    private final class Tile {
+        final FrameLayout frame; final TextureView texture; final TextView status;
+        Session session; boolean disposed=false;
+        Tile(CameraStore.Camera camera,boolean high,Runnable tap) {
+            frame=new FrameLayout(MainActivity.this);frame.setBackground(focusBg(true));frame.setPadding(dp(3),dp(3),dp(3),dp(3));
+            frame.setFocusable(true);frame.setClickable(true);frame.setOnClickListener(v->tap.run());
+            texture=new TextureView(MainActivity.this);texture.setFocusable(false);
+            frame.addView(texture,new FrameLayout.LayoutParams(-1,-1));
+            status=label("Connecting…",13,INK);status.setGravity(Gravity.CENTER);status.setPadding(dp(8),dp(5),dp(8),dp(5));
+            status.setBackgroundColor(0xaa09131e);
+            FrameLayout.LayoutParams middle=new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER);frame.addView(status,middle);
+            TextView name=label(camera.name,14,INK);name.setPadding(dp(9),dp(5),dp(9),dp(5));name.setBackgroundColor(0xd0122939);
+            frame.addView(name,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+            texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
+                @Override public void onSurfaceTextureAvailable(SurfaceTexture tex,int w,int h){
+                    if(disposed)return;
+                    if(!NATIVE_OK){status.setText("UID engine unavailable on this device");return;}
+                    session=new Session(camera,new Surface(tex),high,s->{
+                        if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
+                    });
+                    session.start();
+                }
+                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
+                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture s){stop();return true;}
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture s){}
+            });
+        }
+        void stop(){disposed=true;if(session!=null){session.stop();session=null;}}
+    }
+    private interface Status { void update(String text); }
+    public static final class Session {
+        private final CameraStore.Camera camera; private final Surface surface; private final boolean hd;
+        private final Status status; private final Handler ui=new Handler(Looper.getMainLooper());
+        private volatile boolean running=true; private MediaCodec codec; private int codecKind,width,height;
+        private boolean playing=false,waitKey=true,broken=false;
+        private long pts=0; private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+        Session(CameraStore.Camera c,Surface s,boolean high,Status listener){camera=c;surface=s;hd=high;status=listener;}
+        private native String nativePlay(String uid,String username,String password,boolean hd);
+        public boolean isRunning(){return running;}
+        public void onNativeStatus(String s){ui.post(()->{if(running)status.update(s);});}
+        void start(){
+            new Thread(()->{
+                try {
+                    String result=nativePlay(camera.uid,camera.user,camera.password,hd);
+                    if(running&&!broken)onNativeStatus(result==null||result.isEmpty()?"Stream ended. Select Reconnect.":result);
+                } catch(Throwable e){if(running&&!broken)onNativeStatus("Unexpected connection error. Select Reconnect.");}
+                finally {releaseCodec();surface.release();}
+            },"uid-stream").start();
+        }
+        void stop(){running=false;}
+        private void releaseCodec(){
+            if(codec!=null){try{codec.stop();}catch(Exception ignored){}try{codec.release();}catch(Exception ignored){}codec=null;}
+        }
+        private static int startCode(byte[] data,int i){
+            if(i+3<data.length&&data[i]==0&&data[i+1]==0&&data[i+2]==0&&data[i+3]==1)return 4;
+            if(i+2<data.length&&data[i]==0&&data[i+1]==0&&data[i+2]==1)return 3;
+            return 0;
+        }
+        private static void setCodecData(MediaFormat f,byte[] bytes,int kind){
+            byte[] sps=null,pps=null;ByteArrayOutputStream hevc=new ByteArrayOutputStream();
+            boolean vps=false,s=false,p=false;
+            for(int i=0;i<bytes.length-3;){
+                int n=startCode(bytes,i);if(n==0){i++;continue;}
+                int start=i+n;if(start>=bytes.length)break;
+                int end=start+1;while(end<bytes.length&&startCode(bytes,end)==0)end++;
+                int type=kind==264?(bytes[start]&31):((bytes[start]&0x7e)>>1);
+                if(kind==264&&type==7)sps=Arrays.copyOfRange(bytes,i,end);
+                if(kind==264&&type==8)pps=Arrays.copyOfRange(bytes,i,end);
+                if(kind==265&&(type==32||type==33||type==34)){
+                    hevc.write(bytes,i,end-i);vps|=type==32;s|=type==33;p|=type==34;
+                }
+                i=end;
+            }
+            if(sps!=null&&pps!=null){f.setByteBuffer("csd-0",ByteBuffer.wrap(sps));f.setByteBuffer("csd-1",ByteBuffer.wrap(pps));}
+            if(vps&&s&&p)f.setByteBuffer("csd-0",ByteBuffer.wrap(hevc.toByteArray()));
+        }
+        private boolean drain() {
+            boolean output=false;
+            while(true) {
+                int o=codec.dequeueOutputBuffer(info,0);
+                if(o>=0){codec.releaseOutputBuffer(o,true);output=true;}
+                else if(o==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED||o==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED)continue;
+                else break;
+            }
+            return output;
+        }
+        public boolean onNativeFrame(byte[] data,int w,int h,int kind,boolean key,long cameraPts) {
+            if(!running||!surface.isValid())return false;
+            try{
+                if(w<=0||h<=0||w>8192||h>8192)throw new IllegalArgumentException();
+                if(codec==null||codecKind!=kind||width!=w||height!=h){
+                    if(!key)return true;
+                    releaseCodec();
+                    String mime=kind==264?MediaFormat.MIMETYPE_VIDEO_AVC:MediaFormat.MIMETYPE_VIDEO_HEVC;
+                    MediaFormat format=MediaFormat.createVideoFormat(mime,w,h);
+                    format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(262144,Math.min(8*1024*1024,w*h)));
+                    setCodecData(format,data,kind);
+                    codec=MediaCodec.createDecoderByType(mime);codec.configure(format,surface,null,0);codec.start();
+                    codecKind=kind;width=w;height=h;waitKey=true;
+                }
+                boolean output=drain();
+                if(waitKey&&!key)return true;
+                int index=codec.dequeueInputBuffer(35000);
+                if(index<0){waitKey=true;return true;}
+                ByteBuffer input=codec.getInputBuffer(index);
+                if(input==null||data.length>input.capacity()) {
+                    codec.queueInputBuffer(index,0,0,pts,0);waitKey=true;return true;
+                }
+                input.clear();input.put(data);
+                pts=Math.max(pts+1,System.nanoTime()/1000);
+                codec.queueInputBuffer(index,0,data.length,pts,key?MediaCodec.BUFFER_FLAG_KEY_FRAME:0);
+                waitKey=false;
+                output|=drain();
+                if(output&&!playing){playing=true;onNativeStatus("");}
+                return true;
+            }catch(Exception e){
+                if(running){broken=true;onNativeStatus("Video decoder unavailable. Try fewer cameras or SD.");}
+                return false;
+            }
+        }
+    }
+}
