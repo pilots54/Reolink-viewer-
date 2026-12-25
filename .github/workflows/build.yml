@@ -26,6 +26,10 @@ jobs:
         run: |
           javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/ServerStreams.java tests/ServerStreamsTest.java
           java -cp /tmp/viewer-tests com.pilots54.viewer.ServerStreamsTest
+      - name: Test buffering notification timing and diagnostics
+        run: |
+          javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/BufferingStats.java tests/BufferingStatsTest.java
+          java -cp /tmp/viewer-tests com.pilots54.viewer.BufferingStatsTest
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -74,18 +78,18 @@ jobs:
       - name: Verify and stage APK
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-v08.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-v08.apk
-          unzip -l release/ReolinkViewer-v08.apk | grep 'lib/.*libviewer_uid.so'
+          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-v081.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-v081.apk
+          unzip -l release/ReolinkViewer-v081.apk | grep 'lib/.*libviewer_uid.so'
           cp native/Cargo.lock release/Cargo.lock
-          cd release && sha256sum ReolinkViewer-v08.apk > SHA256SUMS.txt
+          cd release && sha256sum ReolinkViewer-v081.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ReolinkViewer-v08
+          name: ReolinkViewer-v081
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.8.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-v08.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV server beta ${GITHUB_RUN_NUMBER}" --notes 'Server RTSP/TCP playback and independent reconnects. Installs alongside v0.7. Set up the three Standard streams from Cameras > Set up server. Use your private Tailscale host and port 8554. Direct UID still available. Fire TV latency and multi-stream performance require device testing.' --prerelease
+          gh release create "v0.8.1-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-v081.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV v0.8.1 beta ${GITHUB_RUN_NUMBER}" --notes 'Suppress brief post-first-frame buffering notices; display only after two continuous seconds. Per-tile buffering event count and duration. Same RTSP/TCP buffer and Standard presets, no server changes. Separate debug-signed app alongside v0.7 and v0.8; re-enter server address once. Physical-device testing required.' --prerelease
 

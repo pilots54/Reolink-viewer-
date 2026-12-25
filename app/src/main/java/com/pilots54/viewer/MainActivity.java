@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20),dp(15),dp(20),dp(14)); root.setBackgroundColor(BG);
         LinearLayout bar=new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title=label(full<0?"Reolink Viewer v0.8":"Live camera",21,INK);
+        TextView title=label(full<0?"Reolink Viewer v0.8.1":"Live camera",21,INK);
         title.setTypeface(null,android.graphics.Typeface.BOLD);
         bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         Button first;
@@ -275,7 +275,7 @@ public class MainActivity extends Activity {
         }).setNegativeButton("Cancel",null).show();
     }
     private void help() {
-        new AlertDialog.Builder(this).setTitle("v0.8 server streaming")
+        new AlertDialog.Builder(this).setTitle("v0.8.1 server streaming")
             .setMessage("1. Connect Tailscale on the TV.\n2. Choose Cameras > Set up server, enter its Tailscale address and port 8554.\n3. Begin with one Standard stream, then increase the layout.\n4. Add additional RTSP streams individually, or direct UID cameras using their own credentials.\n\nServer streams use TCP and retry independently. Quality is controlled by the server; enlargement doesn't request HD. No recording or audio. This unofficial beta is for private-network testing.\n\nSource: github.com/pilots54/Reolink-viewer-")
             .setPositiveButton("OK",null).show();
     }

@@ -27,6 +27,8 @@ final class ServerPlayer {
     private final Status status,stats;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ExoPlayer player;
+    private final BufferingStats buffering=new BufferingStats();
+    private final Runnable bufferingNotice=this::showBufferingNotice;
     private boolean stopped,retryPending,firstFrame;
     private long attemptStart,lastFrame,reportAt;
     private int failures,reconnects,frames,width,height;
@@ -42,8 +44,9 @@ final class ServerPlayer {
             }
             if(now-reportAt>=2_000){
                 double fps=frames*1000.0/(now-reportAt);
-                stats.update(String.format(Locale.US,"Server · RTSP/TCP\n%s · %.1f view fps\n%d reconnects",
-                    width>0?width+"×"+height:"Waiting for video",fps,reconnects));
+                stats.update(String.format(Locale.US,"Server · RTSP/TCP\n%s · %.1f view fps\n%d reconnects\nBuffer: %d events · %.1fs total\n%s",
+                    width>0?width+"×"+height:"Waiting for video",fps,reconnects,buffering.events(),buffering.totalMs(now)/1000.0,
+                    retryPending?"Reconnecting":!firstFrame?"Starting":buffering.active()?String.format(Locale.US,"Buffering %.1fs",buffering.currentMs(now)/1000.0):"Playing"));
                 frames=0;reportAt=now;
             }
             handler.postDelayed(this,1000);
@@ -75,17 +78,25 @@ final class ServerPlayer {
             next.setVideoSurface(surface);
             next.addListener(new Player.Listener(){
                 @Override public void onPlaybackStateChanged(int state){
-                    if(stopped||player!=next)return;
+                    if(stopped||retryPending||player!=next)return;
                     if(state==Player.STATE_ENDED)retry("Server stream ended");
-                    else if(state==Player.STATE_BUFFERING)status.update(firstFrame?"Buffering server stream…":"Waiting for first frame…");
-                    else if(state==Player.STATE_READY&&firstFrame)status.update("");
+                    else if(state==Player.STATE_BUFFERING){
+                        if(firstFrame)beginBuffering();
+                        else status.update("Waiting for first frame…");
+                    } else {
+                        endBuffering();
+                        if(state==Player.STATE_READY&&firstFrame)status.update("");
+                    }
                 }
                 @Override public void onPlayerError(PlaybackException error){
                     if(!stopped&&player==next)retry("Server playback error ("+error.getErrorCodeName()+")");
                 }
                 @Override public void onRenderedFirstFrame(){
-                    if(stopped||player!=next)return;
-                    firstFrame=true;lastFrame=SystemClock.elapsedRealtime();status.update("");
+                    if(stopped||retryPending||player!=next)return;
+                    if(!firstFrame){
+                        firstFrame=true;lastFrame=SystemClock.elapsedRealtime();status.update("");
+                        if(next.getPlaybackState()==Player.STATE_BUFFERING)beginBuffering();
+                    }
                 }
                 @Override public void onVideoSizeChanged(VideoSize size){
                     if(stopped||player!=next)return;
@@ -97,13 +108,28 @@ final class ServerPlayer {
             next.prepare();next.play();
         }catch(RuntimeException e){retry("Could not open server stream");}
     }
+    private void beginBuffering(){
+        if(buffering.begin(SystemClock.elapsedRealtime())){
+            handler.removeCallbacks(bufferingNotice);
+            handler.postDelayed(bufferingNotice,BufferingStats.NOTICE_MS);
+        }
+    }
+    private void showBufferingNotice(){
+        if(!stopped&&!retryPending&&player!=null&&firstFrame
+            &&player.getPlaybackState()==Player.STATE_BUFFERING
+            &&buffering.shouldShow(SystemClock.elapsedRealtime())) status.update("Buffering server stream…");
+    }
+    private void endBuffering(){
+        handler.removeCallbacks(bufferingNotice);
+        buffering.end(SystemClock.elapsedRealtime());
+    }
     void frameDisplayed(){
         if(stopped||retryPending||player==null||!firstFrame)return;
         lastFrame=SystemClock.elapsedRealtime();frames++;
     }
     private void retry(String reason){
         if(stopped||retryPending)return;
-        retryPending=true;failures=Math.min(failures+1,5);reconnects++;
+        endBuffering();retryPending=true;failures=Math.min(failures+1,5);reconnects++;
         long delay=Math.min(15_000L,1000L<<failures);
         status.update(reason+" · retry in "+delay/1000+"s");
         // Release outside the player callback and cancel if the tile is disposed.
@@ -111,6 +137,7 @@ final class ServerPlayer {
         handler.postDelayed(reconnectTask,delay);
     }
     private void releasePlayer(){
+        endBuffering();
         ExoPlayer old=player;player=null;
         if(old!=null){
             try{old.clearVideoSurface();}catch(RuntimeException ignored){}
