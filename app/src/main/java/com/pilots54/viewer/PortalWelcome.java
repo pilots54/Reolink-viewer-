@@ -26,7 +26,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class PortalWelcome {
-    interface Sync { void complete(List<Entry> entries); }
+    interface Sync { boolean complete(List<Entry> entries, boolean openAfter); }
     static final class Entry {
         final String name, url;
         Entry(String name,String url){this.name=name;this.url=url;}
@@ -40,6 +40,7 @@ final class PortalWelcome {
     private Button syncButton;
     private volatile boolean closed;
     private int photoGeneration;
+    private boolean synced;
     PortalWelcome(Activity activity,Runnable open,Sync sync){
         this.activity=activity;this.open=open;this.sync=sync;
         prefs=activity.getSharedPreferences("portal-settings",Activity.MODE_PRIVATE);
@@ -72,7 +73,7 @@ final class PortalWelcome {
         footer.addView(dedication,new LinearLayout.LayoutParams(-1,-2));
         status=text("",13,0xffd1dee8);footer.addView(status,new LinearLayout.LayoutParams(-1,dp(24)));
         LinearLayout actions=new LinearLayout(activity);actions.setGravity(Gravity.CENTER);
-        syncButton=button("Sync & open cameras",this::syncNow);
+        syncButton=button("Sync & open cameras",()->{if(synced)open.run();else syncNow(true);});
         Button saved=button("Open saved cameras",open), setup=button("Portal address",this::configure);
         for(Button b:new Button[]{syncButton,saved,setup}){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,dp(42));p.setMargins(dp(5),0,dp(5),0);actions.addView(b,p);}
         footer.addView(actions,new LinearLayout.LayoutParams(-1,-2));
@@ -80,6 +81,7 @@ final class PortalWelcome {
         activity.setContentView(root);
         if(prefs.getString("origin","").isEmpty())setup.requestFocus();else syncButton.requestFocus();
         loadPhoto();
+        if(!prefs.getString("origin","").isEmpty())syncNow(false);
     }
     void close(){closed=true;++photoGeneration;}
     private static String origin(String value) throws Exception{
@@ -104,7 +106,7 @@ final class PortalWelcome {
             try{p=Integer.parseInt(port.getText().toString());if(p<1||p>65535)throw new IllegalArgumentException();}
             catch(Exception e){port.setError("Enter a valid port");return;}
             prefs.edit().putString("origin",url).putInt("port",p).apply();
-            dialog.dismiss();syncButton.setEnabled(true);loadPhoto();syncButton.requestFocus();
+            dialog.dismiss();syncButton.setEnabled(true);synced=false;syncButton.setText("Sync & open cameras");loadPhoto();syncNow(false);
         }));
         dialog.show();
     }
@@ -140,15 +142,15 @@ final class PortalWelcome {
             activity.runOnUiThread(()->{
                 if(closed||photoGeneration!=generation){if(result!=null)result.recycle();return;}
                 photo.setImageBitmap(result);
-                if(syncButton.isEnabled())status.setText(result==null?"Photo unavailable. You can still open your cameras.":"");
+                if(syncButton.isEnabled()&&!synced&&status.getText().toString().startsWith("Connecting"))status.setText(result==null?"Photo unavailable. You can still open your cameras.":"");
             });
         },"portal-photo").start();
     }
-    private void syncNow(){
+    private void syncNow(boolean openAfter){
         String base=prefs.getString("origin","");int port=prefs.getInt("port",8554);
         if(base.isEmpty()){configure();return;}
         final int generation=photoGeneration;
-        syncButton.setEnabled(false);status.setText("Syncing cameras…");
+        synced=false;syncButton.setEnabled(false);status.setText("Syncing cameras…");
         new Thread(()->{
             try{
                 byte[] data=fetch(base,"/api/cameras",64*1024);
@@ -162,8 +164,8 @@ final class PortalWelcome {
                     String url=new URI("rtsp",null,host,port,"/"+stream,null,null).toASCIIString();
                     list.add(new Entry(name,url));
                 }
-                activity.runOnUiThread(()->{if(!closed&&photoGeneration==generation){syncButton.setEnabled(true);status.setText("");sync.complete(list); }});
-            }catch(Exception e){activity.runOnUiThread(()->{if(!closed&&photoGeneration==generation){syncButton.setEnabled(true);status.setText("Sync failed. Check Tailscale or open saved cameras.");}});}
+                activity.runOnUiThread(()->{if(!closed&&photoGeneration==generation){syncButton.setEnabled(true);if(sync.complete(list,openAfter)){if(closed)return;synced=true;syncButton.setText("Open cameras");status.setText(list.size()+" cameras synced");}else status.setText("Unable to save camera list. Open saved cameras or retry.");}});
+            }catch(Exception e){activity.runOnUiThread(()->{if(!closed&&photoGeneration==generation){syncButton.setEnabled(true);syncButton.setText("Retry sync");status.setText("Sync failed. Check Tailscale or open saved cameras.");}});}
         },"portal-sync").start();
     }
 }

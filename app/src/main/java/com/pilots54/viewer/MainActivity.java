@@ -74,8 +74,8 @@ public class MainActivity extends Activity {
         portalWelcome=null;
         render();
     }
-    private void syncPortal(java.util.List<PortalWelcome.Entry> entries) {
-        if(!started || welcomed) return;
+    private boolean syncPortal(java.util.List<PortalWelcome.Entry> entries, boolean openAfter) {
+        if(!started || welcomed) return false;
         ArrayList<CameraStore.Camera> next=new ArrayList<>(cameras);
         for(PortalWelcome.Entry entry:entries) {
             int match=-1;
@@ -90,9 +90,10 @@ public class MainActivity extends Activity {
         int oldCount=count;
         cameras=next;
         if(old.isEmpty() && !next.isEmpty()) count=Math.min(next.size(),4);
-        if(!save()){cameras=old;count=oldCount;return;}
+        if(!save()){cameras=old;count=oldCount;return false;}
         page=0;full=-1;hd=false;
-        openPortal();
+        if(openAfter)openPortal();
+        return true;
     }
     private int dp(float x) { return Math.round(x*getResources().getDisplayMetrics().density); }
     private void toast(String s) { Toast.makeText(this,s,Toast.LENGTH_LONG).show(); }
