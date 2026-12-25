@@ -16,6 +16,9 @@ import android.media.MediaFormat;
 import android.media.MediaCodecList;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.os.SystemClock;
+import android.content.SharedPreferences;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -39,6 +42,19 @@ public class MainActivity extends Activity {
     private int count=1,page=0, full=-1;
     private boolean hd=false, started=false, welcomed=false, storageReadable=true;
     private PortalWelcome portalWelcome;
+    private final RotationPolicy rotation=new RotationPolicy();
+    private boolean automatic=false, preferredAutomatic=false;
+    private int rotationSeconds=10;
+    private TextView fullControls;
+    private final Runnable hideFullControls=()->{if(fullControls!=null)fullControls.setVisibility(View.GONE);if(full>=0&&!tiles.isEmpty())tiles.get(0).stats.setVisibility(View.GONE);};
+    private final Runnable rotationTick=new Runnable(){
+        @Override public void run(){
+            if(!started||full<0||!automatic)return;
+            if(rotation.advance(SystemClock.elapsedRealtime(),rotationSeconds,rotationOrder().size(),true)){
+                stepFull(1);
+            } else ui.postDelayed(this,250);
+        }
+    };
     private static final boolean NATIVE_OK;
     static {
         boolean ok;
@@ -52,6 +68,9 @@ public class MainActivity extends Activity {
         store=new CameraStore(this);
         try { cameras=store.load(); } catch(Exception e) { storageReadable=false;toast("Could not open encrypted camera list. Storage has not been reset."); }
         count=store.count();
+        SharedPreferences prefs=getSharedPreferences("viewer",MODE_PRIVATE);
+        rotationSeconds=RotationPolicy.validInterval(prefs.getInt("rotationSeconds",10));
+        preferredAutomatic=prefs.getBoolean("rotationAutomatic",false);
     }
     @Override protected void onStart() {
         super.onStart(); started=true;
@@ -62,10 +81,10 @@ public class MainActivity extends Activity {
         }
     }
     @Override protected void onStop() {
-        started=false; welcomed=false; full=-1; hd=false; if(portalWelcome!=null) portalWelcome.close(); stopTiles(); super.onStop();
+        started=false; welcomed=false; cancelRotation(); full=-1; hd=false; if(portalWelcome!=null) portalWelcome.close(); stopTiles(); super.onStop();
     }
     @Override public void onBackPressed() {
-        if(full!=-1) { full=-1; hd=false; render(); } else super.onBackPressed();
+        if(full!=-1) { leaveFull(); } else super.onBackPressed();
     }
     private void openPortal() {
         if(!started || welcomed) return;
@@ -118,9 +137,129 @@ public class MainActivity extends Activity {
     private ArrayList<Integer> selected() {
         ArrayList<Integer> list=new ArrayList<>(); for(int i=0;i<cameras.size();i++) if(cameras.get(i).selected)list.add(i); return list;
     }
+    private void cancelRotation(){
+        ui.removeCallbacks(rotationTick);ui.removeCallbacks(hideFullControls);
+        automatic=false;fullControls=null;
+    }
+    private void saveRotationPrefs(){
+        getSharedPreferences("viewer",MODE_PRIVATE).edit().putInt("rotationSeconds",rotationSeconds)
+            .putBoolean("rotationAutomatic",preferredAutomatic).apply();
+    }
+    private ArrayList<Integer> rotationOrder(){return selected();}
+    private void leaveFull(){
+        ArrayList<Integer> order=selected();int position=order.indexOf(full);
+        if(position>=0)page=position/count;
+        cancelRotation();full=-1;hd=false;render();
+    }
+    private void openFull(int index,boolean auto){
+        if(index<0||index>=cameras.size())return;
+        full=index;hd=false;automatic=auto;render();
+    }
+    private void stepFull(int direction){
+        ArrayList<Integer> order=rotationOrder();
+        if(order.isEmpty())return;
+        int next=RotationPolicy.next(order.size(),order.indexOf(full),direction);
+        if(order.get(next)==full)return;
+        full=order.get(next);hd=false;render();
+    }
+    private void showFullControls(){
+        if(fullControls==null||full<0)return;
+        fullControls.setText(cameras.get(full).name+"  •  "+(automatic?"Auto rotation · "+rotationSeconds+"s":"Manual rotation")
+            +"\n← / →  Previous / Next    OK  "+(automatic?"Pause":"Auto")+ "    ↑  Info    ↓  Options    Back  Grid");
+        fullControls.setVisibility(View.VISIBLE);
+        if(!tiles.isEmpty()&&tiles.get(0).stats.length()>0)tiles.get(0).stats.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideFullControls);ui.postDelayed(hideFullControls,3500);
+    }
+    private void armRotation(){
+        ui.removeCallbacks(rotationTick);
+        rotation.reset(SystemClock.elapsedRealtime());
+        if(started&&full>=0&&automatic&&rotationOrder().size()>1)ui.postDelayed(rotationTick,250);
+    }
+    private void toggleRotation(){
+        automatic=!automatic;preferredAutomatic=automatic;saveRotationPrefs();armRotation();showFullControls();
+    }
+    private void chooseInterval(Runnable after){
+        String[] labels=new String[RotationPolicy.INTERVALS.length];int checked=0;
+        for(int i=0;i<labels.length;i++){
+            labels[i]=RotationPolicy.INTERVALS[i]+" seconds";if(RotationPolicy.INTERVALS[i]==rotationSeconds)checked=i;
+        }
+        new AlertDialog.Builder(this).setTitle("Rotation interval").setSingleChoiceItems(labels,checked,(d,i)->{
+            rotationSeconds=RotationPolicy.INTERVALS[i];saveRotationPrefs();d.dismiss();after.run();
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private void chooseFullMode(){
+        ArrayList<Integer> order=selected();if(order.isEmpty()){toast("Select cameras first");return;}
+        new AlertDialog.Builder(this).setTitle("Full-screen viewing")
+            .setItems(new String[]{"Start manual scrolling","Start automatic rotation ("+rotationSeconds+"s)","Set rotation interval"},(d,i)->{
+                if(i==2){chooseInterval(this::chooseFullMode);return;}
+                preferredAutomatic=i==1;saveRotationPrefs();
+                openFull(order.get(Math.min(page*count,order.size()-1)),preferredAutomatic);
+            }).setNegativeButton("Cancel",null).show();
+    }
+    private void fullOptions(){
+        boolean wasAutomatic=automatic;automatic=false;ui.removeCallbacks(rotationTick);
+        ArrayList<String> options=new ArrayList<>(Arrays.asList("Rotation interval","Reconnect camera"));
+        if(!cameras.get(full).server())options.add(hd?"Quality: switch to SD":"Quality: switch to HD");
+        final boolean[] nested={false};
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(cameras.get(full).name)
+            .setItems(options.toArray(new String[0]),(d,i)->{
+                if(i==0){
+                    nested[0]=true;
+                    String[] labels=new String[RotationPolicy.INTERVALS.length];int checked=0;
+                    for(int j=0;j<labels.length;j++){
+                        labels[j]=RotationPolicy.INTERVALS[j]+" seconds";
+                        if(RotationPolicy.INTERVALS[j]==rotationSeconds)checked=j;
+                    }
+                    AlertDialog interval=new AlertDialog.Builder(this).setTitle("Rotation interval")
+                        .setSingleChoiceItems(labels,checked,(sub,j)->{
+                            rotationSeconds=RotationPolicy.INTERVALS[j];saveRotationPrefs();sub.dismiss();
+                        }).setNegativeButton("Cancel",null).create();
+                    interval.setOnDismissListener(sub->{if(started&&full>=0){automatic=wasAutomatic;armRotation();showFullControls();}});
+                    interval.show();
+                } else {
+                    nested[0]=true;automatic=wasAutomatic;
+                    if(i==2)hd=!hd;
+                    render();
+                }
+            }).setNegativeButton("Close",null).create();
+        dialog.setOnDismissListener(d->{if(!nested[0]&&started&&full>=0){automatic=wasAutomatic;armRotation();showFullControls();}});
+        dialog.show();
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event){
+        if(full>=0&&welcomed&&started){
+            int key=event.getKeyCode();
+            if(key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_DPAD_RIGHT||
+                key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||
+                key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN){
+                if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0){
+                    if(key==KeyEvent.KEYCODE_DPAD_LEFT)stepFull(-1);
+                    else if(key==KeyEvent.KEYCODE_DPAD_RIGHT)stepFull(1);
+                    else if(key==KeyEvent.KEYCODE_DPAD_UP)showFullControls();
+                    else if(key==KeyEvent.KEYCODE_DPAD_DOWN)fullOptions();
+                    else toggleRotation();
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+    private void renderFull(){
+        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
+        Tile tile=new Tile(cameras.get(full),hd,this::toggleRotation);
+        tiles.add(tile);tile.frame.setPadding(0,0,0,0);
+        tile.name.setVisibility(View.GONE);tile.stats.setVisibility(View.GONE);
+        root.addView(tile.frame,new FrameLayout.LayoutParams(-1,-1));
+        fullControls=label("",16,INK);fullControls.setGravity(Gravity.CENTER);
+        fullControls.setPadding(dp(15),dp(12),dp(15),dp(12));fullControls.setBackgroundColor(0xdd09131e);
+        root.addView(fullControls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        armRotation();setContentView(root);tile.frame.requestFocus();showFullControls();
+    }
     private void render() {
         if(!started) return;
         stopTiles();
+        ui.removeCallbacks(rotationTick);ui.removeCallbacks(hideFullControls);fullControls=null;
+        if(full>=0&&full<cameras.size()){renderFull();return;}
+        full=-1;
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20),dp(15),dp(20),dp(14)); root.setBackgroundColor(BG);
         LinearLayout bar=new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -136,6 +275,7 @@ public class MainActivity extends Activity {
             first=button("Cameras ("+cameras.size()+"/12)",this::manageCameras); addButton(bar,first);
             addButton(bar,button("Select",this::chooseCameras));
             addButton(bar,button("Layout: "+count,this::chooseLayout));
+            addButton(bar,button("Full screen",this::chooseFullMode));
             ArrayList<Integer> active=selected(); int pages=Math.max(1,(active.size()+count-1)/count);
             page=Math.max(0,Math.min(page,pages-1));
             if(pages>1) addButton(bar,button("Page "+(page+1)+"/"+pages,()->{page=(page+1)%pages;render();}));
@@ -169,7 +309,7 @@ public class MainActivity extends Activity {
                 View child;
                 if(i<shown.size()) {
                     int idx=shown.get(i);
-                    Tile tile=new Tile(cameras.get(idx),full>=0 && hd,()->{if(full<0){full=idx;hd=false;render();}});
+                    Tile tile=new Tile(cameras.get(idx),full>=0 && hd,()->{if(full<0)openFull(idx,preferredAutomatic);});
                     tiles.add(tile); child=tile.frame;
                 } else {
                     FrameLayout blank=new FrameLayout(this); blank.setBackground(shape(0xff0c1a26,0xff1b3242,8));
@@ -308,14 +448,15 @@ public class MainActivity extends Activity {
         }).setNegativeButton("Cancel",null).show();
     }
     private void help() {
-        new AlertDialog.Builder(this).setTitle("v0.8.1 server streaming")
+        new AlertDialog.Builder(this).setTitle("Paul’s Portal V1.2")
             .setMessage("1. Connect Tailscale on the TV.\n2. Choose Cameras > Set up server, enter its Tailscale address and port 8554.\n3. Begin with one Standard stream, then increase the layout.\n4. Add additional RTSP streams individually, or direct UID cameras using their own credentials.\n\nServer streams use TCP and retry independently. Quality is controlled by the server; enlargement doesn't request HD. No recording or audio. This unofficial beta is for private-network testing.\n\nSource: github.com/pilots54/Reolink-viewer-")
             .setPositiveButton("OK",null).show();
     }
     private final class Tile {
-        final FrameLayout frame; final TextureView texture; final TextView status; final TextView stats;
+        final FrameLayout frame; final TextureView texture; final TextView status; final TextView stats; final TextView name; final boolean fullscreen;
         Session session; ServerPlayer serverPlayer; boolean disposed=false;
         Tile(CameraSync.Camera camera,boolean high,Runnable tap) {
+            fullscreen=full>=0;
             frame=new FrameLayout(MainActivity.this);frame.setBackground(focusBg(true));frame.setPadding(dp(3),dp(3),dp(3),dp(3));
             frame.setFocusable(true);frame.setClickable(true);frame.setOnClickListener(v->tap.run());
             texture=new TextureView(MainActivity.this);texture.setFocusable(false);
@@ -323,7 +464,7 @@ public class MainActivity extends Activity {
             status=label("Connecting…",13,INK);status.setGravity(Gravity.CENTER);status.setPadding(dp(8),dp(5),dp(8),dp(5));
             status.setBackgroundColor(0xaa09131e);
             FrameLayout.LayoutParams middle=new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER);frame.addView(status,middle);
-            TextView name=label(camera.name,14,INK);name.setPadding(dp(9),dp(5),dp(9),dp(5));name.setBackgroundColor(0xd0122939);
+            name=label(camera.name,14,INK);name.setPadding(dp(9),dp(5),dp(9),dp(5));name.setBackgroundColor(0xd0122939);
             frame.addView(name,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
             stats=label("",12,INK); stats.setPadding(dp(6),dp(3),dp(6),dp(3)); stats.setBackgroundColor(0xaa09131e);
             frame.addView(stats,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT)); stats.setVisibility(View.GONE);
@@ -333,19 +474,19 @@ public class MainActivity extends Activity {
                     if(camera.server()){
                         serverPlayer=new ServerPlayer(MainActivity.this,new Surface(tex),camera.rtsp,
                             s->{if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}},
-                            line->{if(!disposed){stats.setText(line);stats.setVisibility(View.VISIBLE);}});
+                            line->{if(!disposed){stats.setText(line);stats.setVisibility(!fullscreen||(fullControls!=null&&fullControls.getVisibility()==View.VISIBLE)?View.VISIBLE:View.GONE);}});
                         serverPlayer.start();return;
                     }
                     if(!NATIVE_OK){status.setText("UID engine unavailable on this device");return;}
                     session=new Session(camera,new Surface(tex),high,s->{
                         if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
-                    },line->{if(!disposed){stats.setText(line);stats.setVisibility(View.VISIBLE);}},
+                    },line->{if(!disposed){stats.setText(line);stats.setVisibility(!fullscreen||(fullControls!=null&&fullControls.getVisibility()==View.VISIBLE)?View.VISIBLE:View.GONE);}},
                     reason->{if(!disposed&&high&&hd&&full>=0){hd=false;toast(reason+" Switching to SD.");render();}});
                     session.start();
                 }
                 @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
                 @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture s){stop();return true;}
-                @Override public void onSurfaceTextureUpdated(SurfaceTexture s){if(serverPlayer!=null)serverPlayer.frameDisplayed();}
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture s){if(serverPlayer!=null)serverPlayer.frameDisplayed();if(!disposed&&fullscreen&&full>=0)rotation.frame(SystemClock.elapsedRealtime());}
             });
         }
         void stop(){disposed=true;if(serverPlayer!=null){serverPlayer.stop();serverPlayer=null;}if(session!=null){session.stop();session=null;}}
