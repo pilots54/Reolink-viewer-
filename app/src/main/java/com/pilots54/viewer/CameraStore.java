@@ -18,10 +18,15 @@ import javax.crypto.spec.GCMParameterSpec;
 
 final class CameraStore {
     static final class Camera {
-        final String name, uid, user, password;
+        final String name, uid, user, password, rtsp;
         boolean selected;
         Camera(String name, String uid, String user, String password, boolean selected) {
-            this.name = name; this.uid = uid; this.user = user; this.password = password; this.selected = selected;
+            this(name,uid,user,password,selected,"");
+        }
+        Camera(String name,String uid,String user,String password,boolean selected,String rtsp) {
+            this.name=name; this.uid=uid; this.user=user; this.password=password; this.selected=selected; this.rtsp=rtsp;
+        }
+        boolean server() { return !rtsp.isEmpty();
         }
     }
     private final SharedPreferences prefs;
@@ -48,7 +53,7 @@ final class CameraStore {
         JSONArray json = new JSONArray(new String(cipher.doFinal(all,12,all.length-12),StandardCharsets.UTF_8));
         for (int i=0;i<json.length();i++) {
             JSONObject o=json.getJSONObject(i);
-            list.add(new Camera(o.getString("name"),o.getString("uid"),o.getString("user"),o.getString("password"),o.optBoolean("selected",true)));
+            list.add(new Camera(o.getString("name"),o.getString("uid"),o.getString("user"),o.getString("password"),o.optBoolean("selected",true),o.optString("rtsp","")));
         }
         return list;
     }
@@ -57,7 +62,7 @@ final class CameraStore {
             JSONArray json=new JSONArray();
             for (Camera c:list) {
                 JSONObject o=new JSONObject(); o.put("name",c.name); o.put("uid",c.uid);
-                o.put("user",c.user); o.put("password",c.password); o.put("selected",c.selected); json.put(o);
+                o.put("user",c.user); o.put("password",c.password); o.put("selected",c.selected); o.put("rtsp",c.rtsp); json.put(o);
             }
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE,key());
             byte[] enc=cipher.doFinal(json.toString().getBytes(StandardCharsets.UTF_8));

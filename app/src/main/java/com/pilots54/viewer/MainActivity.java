@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+@androidx.media3.common.util.UnstableApi
 public class MainActivity extends Activity {
     private static final int BG=0xff09131e, PANEL=0xff15283a, INK=0xffe6f0fa, MUTED=0xffa2b6c6, ACCENT=0xff4cdbc2;
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -96,13 +97,13 @@ public class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20),dp(15),dp(20),dp(14)); root.setBackgroundColor(BG);
         LinearLayout bar=new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title=label(full<0?"Reolink Viewer v0.7 · Live":"Live camera",21,INK);
+        TextView title=label(full<0?"Reolink Viewer v0.8":"Live camera",21,INK);
         title.setTypeface(null,android.graphics.Typeface.BOLD);
         bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         Button first;
         if(full>=0) {
             first=button("← Grid",()->{full=-1;hd=false;render();}); addButton(bar,first);
-            addButton(bar,button(hd?"Quality: HD":"Quality: SD",()->{hd=!hd;render();}));
+            if(!cameras.get(full).server()) addButton(bar,button(hd?"Quality: HD":"Quality: SD",()->{hd=!hd;render();}));
             addButton(bar,button("Reconnect",this::render));
         } else {
             first=button("Cameras ("+cameras.size()+"/12)",this::manageCameras); addButton(bar,first);
@@ -114,8 +115,8 @@ public class MainActivity extends Activity {
             addButton(bar,button("Reconnect",this::render)); addButton(bar,button("Help",this::help));
         }
         root.addView(bar,new LinearLayout.LayoutParams(-1,dp(49)));
-        TextView sub=label(full>=0?(hd?"Clear stream · may exceed device decoder capacity":"Fluent substream · remote UID connection"):
-            "UID remote viewing   •   "+selected().size()+" selected   •   "+count+" visible at a time",13,MUTED);
+        TextView sub=label(full>=0?(cameras.get(full).server()?"Server stream · RTSP/TCP":(hd?"Clear stream · may exceed device decoder capacity":"Standard · direct UID connection")):
+            selected().size()+" selected   •   "+count+" visible at a time",13,MUTED);
         LinearLayout.LayoutParams subParams=new LinearLayout.LayoutParams(-1,-2);
         subParams.setMargins(0,dp(4),0,dp(9)); root.addView(sub,subParams);
         ArrayList<Integer> shown=new ArrayList<>();
@@ -127,9 +128,10 @@ public class MainActivity extends Activity {
         if(shown.isEmpty()) {
             LinearLayout empty=new LinearLayout(this); empty.setOrientation(LinearLayout.VERTICAL); empty.setGravity(Gravity.CENTER);
             TextView headline=label(cameras.isEmpty()?"Add your first camera":"No cameras selected",27,INK); empty.addView(headline);
-            TextView info=label(cameras.isEmpty()?"Use the UID from Device Info and your camera's own login.":"Choose which saved cameras to watch.",15,MUTED);
+            TextView info=label(cameras.isEmpty()?"Connect to the camera server through Tailscale.":"Choose which saved cameras to watch.",15,MUTED);
             info.setPadding(0,dp(10),0,dp(20)); empty.addView(info);
-            empty.addView(button(cameras.isEmpty()?"Add camera":"Select cameras",cameras.isEmpty()?()->editCamera(-1):this::chooseCameras));
+            empty.addView(button(cameras.isEmpty()?"Set up server":"Select cameras",cameras.isEmpty()?this::setupServer:this::chooseCameras));
+            if(cameras.isEmpty())empty.addView(button("Add camera manually",this::manageCameras));
             root.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
         } else {
             int slots=full>=0?1:count; int cols=slots<=2?slots:slots<=4?2:slots<=6?3:slots<=9?3:4;
@@ -152,7 +154,7 @@ public class MainActivity extends Activity {
             }
             root.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         }
-        TextView footer=label(full>=0?"Back returns to the grid. If HD fails, select SD.":"D-pad: navigate   •   OK: enlarge camera   •   Start with 1 camera, then increase layout size.",12,MUTED);
+        TextView footer=label(full>=0?"Back returns to the grid.":"D-pad: navigate   •   OK: enlarge camera   •   Start with 1 camera, then increase layout size.",12,MUTED);
         footer.setPadding(0,dp(8),0,0); root.addView(footer);
         setContentView(root); first.requestFocus();
     }
@@ -162,17 +164,70 @@ public class MainActivity extends Activity {
     }
     private void manageCameras() {
         ArrayList<String> options=new ArrayList<>();
-        options.add(cameras.size()<12?"+ Add camera":"12 cameras saved (limit reached)");
-        for(CameraStore.Camera camera:cameras) options.add(camera.name+(camera.selected?" · selected":""));
+        options.add("Set up server (3 test streams)");
+        options.add("+ Add RTSP stream");
+        options.add("+ Add direct UID camera");
+        for(CameraStore.Camera camera:cameras) options.add(camera.name+(camera.server()?" · Server":" · UID")+(camera.selected?" · selected":""));
         new AlertDialog.Builder(this).setTitle("Manage cameras").setItems(options.toArray(new String[0]),(d,i)->{
-            if(i==0 && cameras.size()>=12) { toast("Remove an existing camera first."); return; }
-            editCamera(i-1);
+            if(i==0){setupServer();return;}
+            if(i<3 && cameras.size()>=12){toast("Remove an existing camera first.");return;}
+            if(i==1){editServerCamera(-1);return;}
+            if(i==2){editCamera(-1);return;}
+            int index=i-3;
+            if(cameras.get(index).server()) editServerCamera(index); else editCamera(index);
         }).setNegativeButton("Close",null).show();
     }
     private EditText field(LinearLayout form,String caption,String value,int type) {
         TextView title=label(caption,14,MUTED); title.setPadding(0,dp(7),0,0);form.addView(title);
         EditText e=new EditText(this);e.setText(value); e.setInputType(type);e.setSingleLine(true);
         e.setTextColor(INK);e.setSelectAllOnFocus(true);form.addView(e,new LinearLayout.LayoutParams(-1,-2)); return e;
+    }
+    private void setupServer() {
+        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(22),dp(5),dp(22),dp(10));
+        EditText host=field(form,"Server Tailscale IPv4 address or hostname","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        EditText port=field(form,"RTSP port","8554",InputType.TYPE_CLASS_NUMBER);
+        TextView note=label("Adds the three existing Standard streams (1212A, 510A, 510WA) without camera logins. Existing cameras are kept.",14,MUTED);form.addView(note);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Set up camera server").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Add streams",null).create();
+        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String[] urls;
+            try{urls=ServerStreams.presets(host.getText().toString(),port.getText().toString());}
+            catch(IllegalArgumentException e){host.setError("Enter a valid host and port");return;}
+            String[] names={"RLC-1212A","RLC-510A","RLC-510WA"};
+            ArrayList<CameraStore.Camera> previous=new ArrayList<>(cameras);
+            ArrayList<CameraStore.Camera> next=new ArrayList<>(cameras);
+            for(int i=0;i<urls.length;i++){
+                boolean exists=false;
+                for(CameraStore.Camera c:next)if(c.rtsp.equals(urls[i])){exists=true;break;}
+                if(!exists)next.add(new CameraStore.Camera(names[i],"","","",true,urls[i]));
+            }
+            if(next.size()>12){toast("Not enough room for all three streams. Remove unused cameras.");return;}
+            cameras=next;
+            if(!save()){cameras=previous;return;}
+            dialog.dismiss();full=-1;hd=false;page=0;render();
+        }));
+        dialog.show();
+    }
+    private void editServerCamera(int index) {
+        CameraStore.Camera old=index>=0?cameras.get(index):null;
+        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(22),dp(5),dp(22),dp(10));
+        EditText name=field(form,"Camera name",old==null?"":old.name,InputType.TYPE_CLASS_TEXT);
+        EditText url=field(form,"RTSP URL (from your server)",old==null?"rtsp://":old.rtsp,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(old==null?"Add server stream":"Edit "+old.name).setView(form).setNegativeButton("Cancel",null).setPositiveButton("Save & view",null);
+        if(old!=null)builder.setNeutralButton("Remove",(d,w)->new AlertDialog.Builder(this).setTitle("Remove "+old.name+"?")
+            .setMessage("Removes only the saved viewer entry. The server will keep publishing.").setNegativeButton("Cancel",null)
+            .setPositiveButton("Remove",(a,b)->{cameras.remove(index);if(!save()){cameras.add(index,old);return;}full=-1;page=0;render();}).show());
+        AlertDialog dialog=builder.create();
+        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String n=name.getText().toString().trim(),u=url.getText().toString().trim();
+            if(n.isEmpty()){name.setError("Enter a name");return;}
+            if(!ServerStreams.valid(u)){url.setError("Enter an RTSP URL with host and stream path");return;}
+            for(int i=0;i<cameras.size();i++)if(i!=index&&cameras.get(i).rtsp.equals(u)){url.setError("Stream already saved");return;}
+            CameraStore.Camera next=new CameraStore.Camera(n,"","","",old==null||old.selected,u);
+            if(old==null){if(cameras.size()>=12)return;cameras.add(next);}else cameras.set(index,next);
+            if(!save()){if(old==null)cameras.remove(cameras.size()-1);else cameras.set(index,old);return;}
+            dialog.dismiss();full=-1;hd=false;page=0;render();
+        }));
+        dialog.show();
     }
     private void editCamera(int index) {
         CameraStore.Camera old=index>=0?cameras.get(index):null;
@@ -194,7 +249,7 @@ public class MainActivity extends Activity {
             if(n.isEmpty()){name.setError("Enter a name");return;}
             if(!id.matches("[A-Z0-9]{10,40}")){uid.setError("Enter the UID from Device Info (letters/numbers)");return;}
             if(u.isEmpty()){user.setError("Enter camera username");return;}
-            for(int i=0;i<cameras.size();i++) if(i!=index&&cameras.get(i).uid.equals(id)){uid.setError("Camera already saved");return;}
+            for(int i=0;i<cameras.size();i++) if(i!=index&&!cameras.get(i).server()&&cameras.get(i).uid.equals(id)){uid.setError("Camera already saved");return;}
             CameraStore.Camera next=new CameraStore.Camera(n,id,u,p,old==null||old.selected);
             if(old==null){if(cameras.size()>=12)return;cameras.add(next);}else cameras.set(index,next);
             if(!save()){if(old==null)cameras.remove(cameras.size()-1);else cameras.set(index,old);return;}
@@ -203,7 +258,7 @@ public class MainActivity extends Activity {
         dialog.show();
     }
     private void chooseCameras() {
-        if(cameras.isEmpty()){editCamera(-1);return;}
+        if(cameras.isEmpty()){manageCameras();return;}
         String[] names=new String[cameras.size()]; boolean[] checks=new boolean[cameras.size()];
         for(int i=0;i<cameras.size();i++){names[i]=cameras.get(i).name;checks[i]=cameras.get(i).selected;}
         new AlertDialog.Builder(this).setTitle("Select cameras to watch").setMultiChoiceItems(names,checks,(d,i,on)->checks[i]=on)
@@ -220,13 +275,13 @@ public class MainActivity extends Activity {
         }).setNegativeButton("Cancel",null).show();
     }
     private void help() {
-        new AlertDialog.Builder(this).setTitle("About this beta")
-            .setMessage("1. Find each camera's UID in the Reolink app's Device Info.\n2. Use its device username and password, not a cloud account.\n3. UID must be enabled; no port forwarding is required.\n4. Test one camera in SD first. Increase the layout when playback is stable.\n\nThis is an unofficial preview. UID support uses bairelay-neolink-core (AGPL-3.0-or-later). Camera credentials are stored locally using Android Keystore encryption. No recording or audio in this beta.\n\nSource: github.com/pilots54/Reolink-viewer-")
+        new AlertDialog.Builder(this).setTitle("v0.8 server streaming")
+            .setMessage("1. Connect Tailscale on the TV.\n2. Choose Cameras > Set up server, enter its Tailscale address and port 8554.\n3. Begin with one Standard stream, then increase the layout.\n4. Add additional RTSP streams individually, or direct UID cameras using their own credentials.\n\nServer streams use TCP and retry independently. Quality is controlled by the server; enlargement doesn't request HD. No recording or audio. This unofficial beta is for private-network testing.\n\nSource: github.com/pilots54/Reolink-viewer-")
             .setPositiveButton("OK",null).show();
     }
     private final class Tile {
         final FrameLayout frame; final TextureView texture; final TextView status; final TextView stats;
-        Session session; boolean disposed=false;
+        Session session; ServerPlayer serverPlayer; boolean disposed=false;
         Tile(CameraStore.Camera camera,boolean high,Runnable tap) {
             frame=new FrameLayout(MainActivity.this);frame.setBackground(focusBg(true));frame.setPadding(dp(3),dp(3),dp(3),dp(3));
             frame.setFocusable(true);frame.setClickable(true);frame.setOnClickListener(v->tap.run());
@@ -242,6 +297,12 @@ public class MainActivity extends Activity {
             texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
                 @Override public void onSurfaceTextureAvailable(SurfaceTexture tex,int w,int h){
                     if(disposed)return;
+                    if(camera.server()){
+                        serverPlayer=new ServerPlayer(MainActivity.this,new Surface(tex),camera.rtsp,
+                            s->{if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}},
+                            line->{if(!disposed){stats.setText(line);stats.setVisibility(View.VISIBLE);}});
+                        serverPlayer.start();return;
+                    }
                     if(!NATIVE_OK){status.setText("UID engine unavailable on this device");return;}
                     session=new Session(camera,new Surface(tex),high,s->{
                         if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
@@ -251,10 +312,10 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
                 @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture s){stop();return true;}
-                @Override public void onSurfaceTextureUpdated(SurfaceTexture s){}
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture s){if(serverPlayer!=null)serverPlayer.frameDisplayed();}
             });
         }
-        void stop(){disposed=true;if(session!=null){session.stop();session=null;}}
+        void stop(){disposed=true;if(serverPlayer!=null){serverPlayer.stop();serverPlayer=null;}if(session!=null){session.stop();session=null;}}
     }
     private interface Status { void update(String text); }
     public static final class Session {

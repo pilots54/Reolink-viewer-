@@ -3,13 +3,18 @@ android {
     namespace 'com.pilots54.viewer'
     compileSdk 35
     defaultConfig {
-        applicationId 'com.pilots54.viewer.v07'
+        applicationId 'com.pilots54.viewer.v08'
         minSdk 24
         targetSdk 32
-        versionCode 7
-        versionName '0.7.0-live'
+        versionCode 8
+        versionName '0.8.0-server'
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_11; targetCompatibility JavaVersion.VERSION_11 }
 }
 
+
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-exoplayer-rtsp:1.5.1'
+}

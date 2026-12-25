@@ -1,7 +1,7 @@
-name: Build Fire TV beta
+name: Build Fire TV server beta
 on:
   push:
-    branches: [main]
+    branches: [v08-server]
   workflow_dispatch:
 permissions:
   contents: write
@@ -22,6 +22,10 @@ jobs:
           java -cp /tmp/viewer-tests com.pilots54.viewer.LiveQueueTest
           java -cp /tmp/viewer-tests com.pilots54.viewer.LiveLagTest
           java -cp /tmp/viewer-tests com.pilots54.viewer.RecoveryPolicyTest
+      - name: Test server stream URL presets and validation
+        run: |
+          javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/ServerStreams.java tests/ServerStreamsTest.java
+          java -cp /tmp/viewer-tests com.pilots54.viewer.ServerStreamsTest
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -70,18 +74,18 @@ jobs:
       - name: Verify and stage APK
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-v07.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-v07.apk
-          unzip -l release/ReolinkViewer-v07.apk | grep 'lib/.*libviewer_uid.so'
+          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-v08.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-v08.apk
+          unzip -l release/ReolinkViewer-v08.apk | grep 'lib/.*libviewer_uid.so'
           cp native/Cargo.lock release/Cargo.lock
-          cd release && sha256sum ReolinkViewer-v07.apk > SHA256SUMS.txt
+          cd release && sha256sum ReolinkViewer-v08.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ReolinkViewer-v07
+          name: ReolinkViewer-v08
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.7.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-v07.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV recovery beta ${GITHUB_RUN_NUMBER}" --notes 'Persistent SD recovery with capped retry backoff, HD retries before fallback, monotonic lag diagnostics and separate header/decoded dimensions. Installs alongside v0.6. Add cameras again. Device testing required.' --prerelease
+          gh release create "v0.8.0-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-v08.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV server beta ${GITHUB_RUN_NUMBER}" --notes 'Server RTSP/TCP playback and independent reconnects. Installs alongside v0.7. Set up the three Standard streams from Cameras > Set up server. Use your private Tailscale host and port 8554. Direct UID still available. Fire TV latency and multi-stream performance require device testing.' --prerelease
 

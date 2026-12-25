@@ -2,7 +2,10 @@
 
 Unofficial, experimental Fire TV Stick 4K live-view application. Not affiliated with Reolink.
 
-## Install
+## v0.8 server beta
+Install the separate `ReolinkViewer-v08.apk` release (debug-signed). The existing v0.7 installation and saved cameras remain intact. On Fire TV connect Tailscale, open Cameras > Set up server, enter the server Tailscale IPv4 address or hostname and port 8554. The setup adds the three test stream paths `backend_test`, `front_yard_v08`, and `backyard_510wa`. Start with one Standard stream, then select the three-camera layout. Additional named RTSP streams can be entered individually. The native direct UID option remains available. Server playback uses Media3 with interleaved RTP over RTSP/TCP, independent per-tile retries, a short playback buffer, and hardware decoding when supported. The video-update FPS overlay is approximate, not camera-to-display latency. Server sources are video-only and enlargement retains the server-defined quality. No camera credentials or private server addresses are included in source or the APK. Real Fire TV playback, latency, and concurrent decoder capacity require physical testing.
+
+## Install (v0.7 history)
 When the GitHub Actions build succeeds, open the repository's Releases page and download the `ReolinkViewer-v07.apk` release asset. Use the direct release asset URL in Fire TV Downloader. This debug-signed build is for sideloaded testing, not production. This version installs as a separate app alongside the original beta, keeping the original camera list intact. Add your camera again in the v0.6 app. Future debug builds of the same package may require reinstallation if their signing keys differ.
 
 ## First test
