@@ -37,7 +37,8 @@ public class MainActivity extends Activity {
     private ArrayList<CameraStore.Camera> cameras=new ArrayList<>();
     private final ArrayList<Tile> tiles=new ArrayList<>();
     private int count=1,page=0, full=-1;
-    private boolean hd=false, started=false;
+    private boolean hd=false, started=false, welcomed=false;
+    private PortalWelcome portalWelcome;
     private static final boolean NATIVE_OK;
     static {
         boolean ok;
@@ -53,13 +54,45 @@ public class MainActivity extends Activity {
         count=store.count();
     }
     @Override protected void onStart() {
-        super.onStart(); started=true; render();
+        super.onStart(); started=true;
+        if(welcomed) render();
+        else {
+            portalWelcome=new PortalWelcome(this, this::openPortal, this::syncPortal);
+            portalWelcome.show();
+        }
     }
     @Override protected void onStop() {
-        started=false; stopTiles(); super.onStop();
+        started=false; if(portalWelcome!=null) portalWelcome.close(); stopTiles(); super.onStop();
     }
     @Override public void onBackPressed() {
         if(full!=-1) { full=-1; hd=false; render(); } else super.onBackPressed();
+    }
+    private void openPortal() {
+        if(!started || welcomed) return;
+        welcomed=true;
+        if(portalWelcome!=null) portalWelcome.close();
+        portalWelcome=null;
+        render();
+    }
+    private void syncPortal(java.util.List<PortalWelcome.Entry> entries) {
+        if(!started || welcomed) return;
+        ArrayList<CameraStore.Camera> next=new ArrayList<>(cameras);
+        for(PortalWelcome.Entry entry:entries) {
+            int match=-1;
+            for(int i=0;i<next.size();i++) if(next.get(i).rtsp.equals(entry.url)){match=i;break;}
+            if(match>=0) {
+                CameraStore.Camera previous=next.get(match);
+                next.set(match,new CameraStore.Camera(entry.name,"","","",previous.selected,entry.url));
+            } else if(next.size()<12) next.add(new CameraStore.Camera(entry.name,"","","",true,entry.url));
+            else {toast("Camera limit reached. Existing cameras were kept.");break;}
+        }
+        ArrayList<CameraStore.Camera> old=cameras;
+        int oldCount=count;
+        cameras=next;
+        if(old.isEmpty() && !next.isEmpty()) count=Math.min(next.size(),4);
+        if(!save()){cameras=old;count=oldCount;return;}
+        page=0;full=-1;hd=false;
+        openPortal();
     }
     private int dp(float x) { return Math.round(x*getResources().getDisplayMetrics().density); }
     private void toast(String s) { Toast.makeText(this,s,Toast.LENGTH_LONG).show(); }
@@ -97,7 +130,7 @@ public class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20),dp(15),dp(20),dp(14)); root.setBackgroundColor(BG);
         LinearLayout bar=new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title=label(full<0?"Reolink Viewer v0.8.1":"Live camera",21,INK);
+        TextView title=label(full<0?"Paul\'s Portal":"Live camera",21,INK);
         title.setTypeface(null,android.graphics.Typeface.BOLD);
         bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         Button first;
@@ -165,15 +198,17 @@ public class MainActivity extends Activity {
     private void manageCameras() {
         ArrayList<String> options=new ArrayList<>();
         options.add("Set up server (3 test streams)");
+        options.add("Portal address / sync cameras");
         options.add("+ Add RTSP stream");
         options.add("+ Add direct UID camera");
         for(CameraStore.Camera camera:cameras) options.add(camera.name+(camera.server()?" · Server":" · UID")+(camera.selected?" · selected":""));
         new AlertDialog.Builder(this).setTitle("Manage cameras").setItems(options.toArray(new String[0]),(d,i)->{
             if(i==0){setupServer();return;}
-            if(i<3 && cameras.size()>=12){toast("Remove an existing camera first.");return;}
-            if(i==1){editServerCamera(-1);return;}
-            if(i==2){editCamera(-1);return;}
-            int index=i-3;
+            if(i==1){stopTiles(); full=-1; hd=false; welcomed=false; portalWelcome=new PortalWelcome(this,this::openPortal,this::syncPortal);portalWelcome.show();return;}
+            if(i<4 && cameras.size()>=12){toast("Remove an existing camera first.");return;}
+            if(i==2){editServerCamera(-1);return;}
+            if(i==3){editCamera(-1);return;}
+            int index=i-4;
             if(cameras.get(index).server()) editServerCamera(index); else editCamera(index);
         }).setNegativeButton("Close",null).show();
     }

@@ -1,4 +1,4 @@
-name: Build Fire TV server beta
+name: Build Paul's Portal Fire TV
 on:
   push:
     branches: [v08-server]
@@ -78,18 +78,18 @@ jobs:
       - name: Verify and stage APK
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/ReolinkViewer-v081.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ReolinkViewer-v081.apk
-          unzip -l release/ReolinkViewer-v081.apk | grep 'lib/.*libviewer_uid.so'
+          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/PaulsPortal-v1.apk
+          unzip -l release/PaulsPortal-v1.apk | grep 'lib/.*libviewer_uid.so'
           cp native/Cargo.lock release/Cargo.lock
-          cd release && sha256sum ReolinkViewer-v081.apk > SHA256SUMS.txt
+          cd release && sha256sum PaulsPortal-v1.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ReolinkViewer-v081
+          name: PaulsPortal-v1
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.8.1-beta.${GITHUB_RUN_NUMBER}" release/ReolinkViewer-v081.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Fire TV v0.8.1 beta ${GITHUB_RUN_NUMBER}" --notes 'Suppress brief post-first-frame buffering notices; display only after two continuous seconds. Per-tile buffering event count and duration. Same RTSP/TCP buffer and Standard presets, no server changes. Separate debug-signed app alongside v0.7 and v0.8; re-enter server address once. Physical-device testing required.' --prerelease
+          gh release create "pauls-portal-v1.${GITHUB_RUN_NUMBER}" release/PaulsPortal-v1.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Paul's Portal Christmas 2026 ${GITHUB_RUN_NUMBER}" --notes 'Private HTTPS family photo, Christmas dedication and camera registry sync. Existing low latency playback and manual UID fallback preserved. Separate app; configure your private portal address. Physical-device testing required.' --prerelease
 
