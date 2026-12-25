@@ -30,6 +30,10 @@ jobs:
         run: |
           javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/BufferingStats.java tests/BufferingStatsTest.java
           java -cp /tmp/viewer-tests com.pilots54.viewer.BufferingStatsTest
+      - name: Test stable camera IDs and safe registry reconciliation
+        run: |
+          javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/CameraSync.java tests/CameraSyncTest.java
+          java -cp /tmp/viewer-tests com.pilots54.viewer.CameraSyncTest
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -73,23 +77,31 @@ jobs:
           mkdir -p ../app/src/main/jniLibs/{armeabi-v7a,arm64-v8a}
           cp target/armv7-linux-androideabi/release/libviewer_uid.so ../app/src/main/jniLibs/armeabi-v7a/
           cp target/aarch64-linux-android/release/libviewer_uid.so ../app/src/main/jniLibs/arm64-v8a/
-      - name: Build APK
-        run: gradle --no-daemon :app:assembleDebug
-      - name: Verify and stage APK
+      - name: Build V1.1 upgrade and standalone APKs
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/PaulsPortal-v1.apk
-          unzip -l release/PaulsPortal-v1.apk | grep 'lib/.*libviewer_uid.so'
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.1-update.apk
+          gradle --no-daemon :app:clean :app:assembleDebug -PportalStandalone=true
+          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.1.apk
+      - name: Verify and stage APKs
+        run: |
+          BIN="$ANDROID_HOME/build-tools/35.0.0"
+          for apk in release/*.apk; do
+            "$BIN/apksigner" verify --verbose --print-certs "$apk"
+            unzip -l "$apk" | grep 'lib/armeabi-v7a/libviewer_uid.so'
+            unzip -l "$apk" | grep 'lib/arm64-v8a/libviewer_uid.so'
+          done
+          "$BIN/aapt" dump badging release/PaulsPortal-v1.1-update.apk | grep -F "package: name='com.pilots54.viewer.paulsportal' versionCode='11'"
+          "$BIN/aapt" dump badging release/PaulsPortal-v1.1.apk | grep -F "package: name='com.pilots54.viewer.paulsportal.v11' versionCode='11'"
           cp native/Cargo.lock release/Cargo.lock
-          cd release && sha256sum PaulsPortal-v1.apk > SHA256SUMS.txt
+          cd release && sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PaulsPortal-v1
+          name: PaulsPortal-v1.1
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "pauls-portal-v1.${GITHUB_RUN_NUMBER}" release/PaulsPortal-v1.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Paul's Portal Christmas 2026 ${GITHUB_RUN_NUMBER}" --notes 'Private HTTPS family photo, Christmas dedication and camera registry sync. Existing low latency playback and manual UID fallback preserved. Separate app; configure your private portal address. Physical-device testing required.' --prerelease
-
+          gh release create "pauls-portal-v1.1.${GITHUB_RUN_NUMBER}" release/PaulsPortal-v1.1.apk release/PaulsPortal-v1.1-update.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Paul's Portal V1.1 Christmas 2026 ${GITHUB_RUN_NUMBER}" --notes 'Stable server camera IDs, safe migration of identifiable V1 aliases, validated removals, existing manual UID and saved preferences preserved. Standalone APK installs alongside V1 and requires fresh setup. Update APK retains existing settings only if Android accepts the signing certificate. Never uninstall working V1 to test. Physical device testing required.' --prerelease

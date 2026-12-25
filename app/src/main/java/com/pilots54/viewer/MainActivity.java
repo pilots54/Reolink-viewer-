@@ -34,10 +34,10 @@ public class MainActivity extends Activity {
     private static final int BG=0xff09131e, PANEL=0xff15283a, INK=0xffe6f0fa, MUTED=0xffa2b6c6, ACCENT=0xff4cdbc2;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private CameraStore store;
-    private ArrayList<CameraStore.Camera> cameras=new ArrayList<>();
+    private ArrayList<CameraSync.Camera> cameras=new ArrayList<>();
     private final ArrayList<Tile> tiles=new ArrayList<>();
     private int count=1,page=0, full=-1;
-    private boolean hd=false, started=false, welcomed=false;
+    private boolean hd=false, started=false, welcomed=false, storageReadable=true;
     private PortalWelcome portalWelcome;
     private static final boolean NATIVE_OK;
     static {
@@ -50,7 +50,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         store=new CameraStore(this);
-        try { cameras=store.load(); } catch(Exception e) { toast("Could not open encrypted camera list. Storage has not been reset."); }
+        try { cameras=store.load(); } catch(Exception e) { storageReadable=false;toast("Could not open encrypted camera list. Storage has not been reset."); }
         count=store.count();
     }
     @Override protected void onStart() {
@@ -62,7 +62,7 @@ public class MainActivity extends Activity {
         }
     }
     @Override protected void onStop() {
-        started=false; if(portalWelcome!=null) portalWelcome.close(); stopTiles(); super.onStop();
+        started=false; welcomed=false; full=-1; hd=false; if(portalWelcome!=null) portalWelcome.close(); stopTiles(); super.onStop();
     }
     @Override public void onBackPressed() {
         if(full!=-1) { full=-1; hd=false; render(); } else super.onBackPressed();
@@ -74,22 +74,15 @@ public class MainActivity extends Activity {
         portalWelcome=null;
         render();
     }
-    private boolean syncPortal(java.util.List<PortalWelcome.Entry> entries, boolean openAfter) {
-        if(!started || welcomed) return false;
-        ArrayList<CameraStore.Camera> next=new ArrayList<>(cameras);
-        for(PortalWelcome.Entry entry:entries) {
-            int match=-1;
-            for(int i=0;i<next.size();i++) if(next.get(i).rtsp.equals(entry.url)){match=i;break;}
-            if(match>=0) {
-                CameraStore.Camera previous=next.get(match);
-                next.set(match,new CameraStore.Camera(entry.name,"","","",previous.selected,entry.url));
-            } else if(next.size()<12) next.add(new CameraStore.Camera(entry.name,"","","",true,entry.url));
-            else {toast("Camera limit reached. Existing cameras were kept.");break;}
-        }
-        ArrayList<CameraStore.Camera> old=cameras;
+    private boolean syncPortal(CameraSync.Registry registry, boolean openAfter) {
+        if(!started || welcomed || !storageReadable) return false;
+        ArrayList<CameraSync.Camera> next;
+        try { next=CameraSync.reconcile(cameras,registry); }
+        catch(IllegalArgumentException e){toast(e.getMessage());return false;}
+        ArrayList<CameraSync.Camera> old=cameras;
         int oldCount=count;
         cameras=next;
-        if(old.isEmpty() && !next.isEmpty()) count=Math.min(next.size(),4);
+        if(!store.hasSavedList() && !next.isEmpty()) count=Math.min(next.size(),4);
         if(!save()){cameras=old;count=oldCount;return false;}
         page=0;full=-1;hd=false;
         if(openAfter)openPortal();
@@ -193,16 +186,16 @@ public class MainActivity extends Activity {
         setContentView(root); first.requestFocus();
     }
     private boolean save() {
-        if(store.save(cameras,count)) return true;
+        if(storageReadable && store.save(cameras,count)) return true;
         toast("Could not save safely to device storage. Check storage and retry."); return false;
     }
     private void manageCameras() {
         ArrayList<String> options=new ArrayList<>();
-        options.add("Set up server (3 test streams)");
+        options.add("Manual server presets (3 streams)");
         options.add("Portal address / sync cameras");
         options.add("+ Add RTSP stream");
         options.add("+ Add direct UID camera");
-        for(CameraStore.Camera camera:cameras) options.add(camera.name+(camera.server()?" · Server":" · UID")+(camera.selected?" · selected":""));
+        for(CameraSync.Camera camera:cameras) options.add(camera.name+(camera.server()?" · Server":" · UID")+(camera.selected?" · selected":""));
         new AlertDialog.Builder(this).setTitle("Manage cameras").setItems(options.toArray(new String[0]),(d,i)->{
             if(i==0){setupServer();return;}
             if(i==1){stopTiles(); full=-1; hd=false; welcomed=false; portalWelcome=new PortalWelcome(this,this::openPortal,this::syncPortal);portalWelcome.show();return;}
@@ -229,12 +222,12 @@ public class MainActivity extends Activity {
             try{urls=ServerStreams.presets(host.getText().toString(),port.getText().toString());}
             catch(IllegalArgumentException e){host.setError("Enter a valid host and port");return;}
             String[] names={"RLC-1212A","RLC-510A","RLC-510WA"};
-            ArrayList<CameraStore.Camera> previous=new ArrayList<>(cameras);
-            ArrayList<CameraStore.Camera> next=new ArrayList<>(cameras);
+            ArrayList<CameraSync.Camera> previous=new ArrayList<>(cameras);
+            ArrayList<CameraSync.Camera> next=new ArrayList<>(cameras);
             for(int i=0;i<urls.length;i++){
                 boolean exists=false;
-                for(CameraStore.Camera c:next)if(c.rtsp.equals(urls[i])){exists=true;break;}
-                if(!exists)next.add(new CameraStore.Camera(names[i],"","","",true,urls[i]));
+                for(CameraSync.Camera c:next)if(c.rtsp.equals(urls[i])){exists=true;break;}
+                if(!exists)next.add(new CameraSync.Camera(names[i],"","","",true,urls[i],"","",true));
             }
             if(next.size()>12){toast("Not enough room for all three streams. Remove unused cameras.");return;}
             cameras=next;
@@ -244,7 +237,11 @@ public class MainActivity extends Activity {
         dialog.show();
     }
     private void editServerCamera(int index) {
-        CameraStore.Camera old=index>=0?cameras.get(index):null;
+        CameraSync.Camera old=index>=0?cameras.get(index):null;
+        if(old!=null && old.managed()){
+            new AlertDialog.Builder(this).setTitle(old.name).setMessage("This camera is managed by your portal dashboard. Rename or remove it there, then sync again. Use Select to hide it from your grid.").setPositiveButton("OK",null).show();
+            return;
+        }
         LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(22),dp(5),dp(22),dp(10));
         EditText name=field(form,"Camera name",old==null?"":old.name,InputType.TYPE_CLASS_TEXT);
         EditText url=field(form,"RTSP URL (from your server)",old==null?"rtsp://":old.rtsp,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
@@ -258,7 +255,7 @@ public class MainActivity extends Activity {
             if(n.isEmpty()){name.setError("Enter a name");return;}
             if(!ServerStreams.valid(u)){url.setError("Enter an RTSP URL with host and stream path");return;}
             for(int i=0;i<cameras.size();i++)if(i!=index&&cameras.get(i).rtsp.equals(u)){url.setError("Stream already saved");return;}
-            CameraStore.Camera next=new CameraStore.Camera(n,"","","",old==null||old.selected,u);
+            CameraSync.Camera next=new CameraSync.Camera(n,"","","",old==null||old.selected,u);
             if(old==null){if(cameras.size()>=12)return;cameras.add(next);}else cameras.set(index,next);
             if(!save()){if(old==null)cameras.remove(cameras.size()-1);else cameras.set(index,old);return;}
             dialog.dismiss();full=-1;hd=false;page=0;render();
@@ -266,7 +263,7 @@ public class MainActivity extends Activity {
         dialog.show();
     }
     private void editCamera(int index) {
-        CameraStore.Camera old=index>=0?cameras.get(index):null;
+        CameraSync.Camera old=index>=0?cameras.get(index):null;
         LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(22),dp(5),dp(22),dp(10));
         EditText name=field(form,"Camera name",old==null?"":old.name,InputType.TYPE_CLASS_TEXT);
         EditText uid=field(form,"Device UID (from Reolink Device Info)",old==null?"":old.uid,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
@@ -286,7 +283,7 @@ public class MainActivity extends Activity {
             if(!id.matches("[A-Z0-9]{10,40}")){uid.setError("Enter the UID from Device Info (letters/numbers)");return;}
             if(u.isEmpty()){user.setError("Enter camera username");return;}
             for(int i=0;i<cameras.size();i++) if(i!=index&&!cameras.get(i).server()&&cameras.get(i).uid.equals(id)){uid.setError("Camera already saved");return;}
-            CameraStore.Camera next=new CameraStore.Camera(n,id,u,p,old==null||old.selected);
+            CameraSync.Camera next=new CameraSync.Camera(n,id,u,p,old==null||old.selected);
             if(old==null){if(cameras.size()>=12)return;cameras.add(next);}else cameras.set(index,next);
             if(!save()){if(old==null)cameras.remove(cameras.size()-1);else cameras.set(index,old);return;}
             dialog.dismiss(); full=-1; page=0; render();
@@ -318,7 +315,7 @@ public class MainActivity extends Activity {
     private final class Tile {
         final FrameLayout frame; final TextureView texture; final TextView status; final TextView stats;
         Session session; ServerPlayer serverPlayer; boolean disposed=false;
-        Tile(CameraStore.Camera camera,boolean high,Runnable tap) {
+        Tile(CameraSync.Camera camera,boolean high,Runnable tap) {
             frame=new FrameLayout(MainActivity.this);frame.setBackground(focusBg(true));frame.setPadding(dp(3),dp(3),dp(3),dp(3));
             frame.setFocusable(true);frame.setClickable(true);frame.setOnClickListener(v->tap.run());
             texture=new TextureView(MainActivity.this);texture.setFocusable(false);
@@ -355,7 +352,7 @@ public class MainActivity extends Activity {
     }
     private interface Status { void update(String text); }
     public static final class Session {
-        private final CameraStore.Camera camera; private final Surface surface; private final boolean hd;
+        private final CameraSync.Camera camera; private final Surface surface; private final boolean hd;
         private final Status status, stats, hdFallback; private final Handler ui=new Handler(Looper.getMainLooper());
         private volatile boolean running=true,sourceEnded=false,refreshRequested=false;
         private MediaCodec codec; private int codecKind,width,height;
@@ -383,7 +380,7 @@ public class MainActivity extends Activity {
         private boolean stallShown=false;
         private int rendered=0, droppedOutput=0;
         private long reportTime=System.nanoTime();
-        Session(CameraStore.Camera c,Surface s,boolean high,Status listener,Status statistics,Status fallback){
+        Session(CameraSync.Camera c,Surface s,boolean high,Status listener,Status statistics,Status fallback){
             camera=c;surface=s;hd=high;status=listener;stats=statistics;hdFallback=fallback;
         }
         private native String nativePlay(String uid,String username,String password,boolean hd,boolean preferDirect);

@@ -16,21 +16,15 @@ import android.view.View;
 import android.widget.*;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 final class PortalWelcome {
-    interface Sync { boolean complete(List<Entry> entries, boolean openAfter); }
-    static final class Entry {
-        final String name, url;
-        Entry(String name,String url){this.name=name;this.url=url;}
-    }
+    interface Sync { boolean complete(CameraSync.Registry registry, boolean openAfter); }
     private final Activity activity;
     private final Runnable open;
     private final Sync sync;
@@ -84,13 +78,17 @@ final class PortalWelcome {
         if(!prefs.getString("origin","").isEmpty())syncNow(false);
     }
     void close(){closed=true;++photoGeneration;}
-    private static String origin(String value) throws Exception{
-        String s=value.trim();if(!s.contains("://"))s="https://"+s;
-        URI u=new URI(s);
-        if(!"https".equalsIgnoreCase(u.getScheme())||u.getHost()==null||u.getRawUserInfo()!=null||
-           u.getRawQuery()!=null||u.getRawFragment()!=null||!(u.getRawPath().isEmpty()||"/".equals(u.getRawPath()))||
-           (u.getPort()!=-1&&(u.getPort()<1||u.getPort()>65535)))throw new IllegalArgumentException();
-        return new URI("https",null,u.getHost(),u.getPort(),null,null,null).toASCIIString();
+    private static String strictString(JSONObject object,String key) throws Exception{
+        Object value=object.get(key);
+        if(!(value instanceof String))throw new IllegalArgumentException("Invalid camera field");
+        return (String)value;
+    }
+    private static int strictInt(JSONObject object,String key) throws Exception{
+        Object value=object.get(key);
+        if(!(value instanceof Integer)&&!(value instanceof Long))throw new IllegalArgumentException("Invalid frame rate");
+        long n=((Number)value).longValue();
+        if(n<1||n>120)throw new IllegalArgumentException("Invalid frame rate");
+        return (int)n;
     }
     private void configure(){
         LinearLayout form=new LinearLayout(activity);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(22),dp(8),dp(22),dp(16));
@@ -101,7 +99,7 @@ final class PortalWelcome {
         AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("Connect to Paul's Portal").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String url;int p;
-            try{url=origin(address.getText().toString());}
+            try{url=CameraSync.origin(address.getText().toString());}
             catch(Exception e){address.setError("Enter an HTTPS dashboard address");return;}
             try{p=Integer.parseInt(port.getText().toString());if(p<1||p>65535)throw new IllegalArgumentException();}
             catch(Exception e){port.setError("Enter a valid port");return;}
@@ -120,6 +118,7 @@ final class PortalWelcome {
                 byte[] b=new byte[8192];int n;
                 long deadline=System.nanoTime()+8_000_000_000L;
                 while((n=in.read(b))!=-1){if(out.size()+n>limit||System.nanoTime()>deadline)throw new IllegalStateException("Response limit");out.write(b,0,n);}
+                if(c.getContentLength()>=0 && out.size()!=c.getContentLength())throw new IllegalStateException("Incomplete response");
                 return out.toByteArray();
             }
         }finally{c.disconnect();}
@@ -154,17 +153,24 @@ final class PortalWelcome {
         new Thread(()->{
             try{
                 byte[] data=fetch(base,"/api/cameras",64*1024);
-                JSONArray array=new JSONObject(new String(data,java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("cameras");
-                if(array.length()>12)throw new IllegalArgumentException();
-                ArrayList<Entry> list=new ArrayList<>();HashSet<String> streams=new HashSet<>();
-                String host=new URI(base).getHost();
+                JSONTokener tokener=new JSONTokener(new String(data,java.nio.charset.StandardCharsets.UTF_8));
+                Object response=tokener.nextValue();
+                if(!(response instanceof JSONObject)||tokener.nextClean()!=0)throw new IllegalArgumentException("Invalid registry response");
+                JSONArray array=((JSONObject)response).getJSONArray("cameras");
+                if(array.length()>CameraSync.MAX_CAMERAS)throw new IllegalArgumentException();
+                ArrayList<CameraSync.Entry> list=new ArrayList<>();
                 for(int i=0;i<array.length();i++){
-                    JSONObject camera=array.getJSONObject(i);String name=camera.getString("name").trim(),stream=camera.getString("stream");
-                    if(name.isEmpty()||name.length()>50||!stream.matches("[A-Za-z0-9_-]{1,64}")||!streams.add(stream))throw new IllegalArgumentException();
-                    String url=new URI("rtsp",null,host,port,"/"+stream,null,null).toASCIIString();
-                    list.add(new Entry(name,url));
+                    JSONObject c=array.getJSONObject(i);
+                    list.add(new CameraSync.Entry(strictString(c,"id"),strictString(c,"name"),strictString(c,"model"),strictString(c,"stream"),strictString(c,"quality"),strictInt(c,"fps")));
                 }
-                activity.runOnUiThread(()->{if(!closed&&photoGeneration==generation){syncButton.setEnabled(true);if(sync.complete(list,openAfter)){if(closed)return;synced=true;syncButton.setText("Open cameras");status.setText(list.size()+" cameras synced");}else status.setText("Unable to save camera list. Open saved cameras or retry.");}});
+                CameraSync.Registry registry=new CameraSync.Registry(base,port,list);
+                activity.runOnUiThread(()->{if(!closed&&photoGeneration==generation){
+                    syncButton.setEnabled(true);
+                    if(sync.complete(registry,openAfter)){
+                        if(closed)return;
+                        synced=true;syncButton.setText("Open cameras");status.setText(registry.size()+" cameras synced");
+                    }else {syncButton.setText("Retry sync");status.setText("Saved list unchanged. Open saved cameras or retry.");}
+                }});
             }catch(Exception e){activity.runOnUiThread(()->{if(!closed&&photoGeneration==generation){syncButton.setEnabled(true);syncButton.setText("Retry sync");status.setText("Sync failed. Check Tailscale or open saved cameras.");}});}
         },"portal-sync").start();
     }
