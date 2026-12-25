@@ -245,7 +245,7 @@ public class MainActivity extends Activity {
     }
     private void renderFull(){
         FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
-        Tile tile=new Tile(cameras.get(full),hd,this::toggleRotation);
+        Tile tile=new Tile(cameras.get(full),hd,this::toggleRotation,0);
         tiles.add(tile);tile.frame.setPadding(0,0,0,0);
         tile.name.setVisibility(View.GONE);tile.stats.setVisibility(View.GONE);
         root.addView(tile.frame,new FrameLayout.LayoutParams(-1,-1));
@@ -276,12 +276,13 @@ public class MainActivity extends Activity {
             addButton(bar,button("Select",this::chooseCameras));
             addButton(bar,button("Layout: "+count,this::chooseLayout));
             addButton(bar,button("Full screen",this::chooseFullMode));
+            addButton(bar,button("Arrange",this::chooseArrange));
             ArrayList<Integer> active=selected(); int pages=Math.max(1,(active.size()+count-1)/count);
             page=Math.max(0,Math.min(page,pages-1));
             if(pages>1) addButton(bar,button("Page "+(page+1)+"/"+pages,()->{page=(page+1)%pages;render();}));
             addButton(bar,button("Reconnect",this::render)); addButton(bar,button("Help",this::help));
         }
-        root.addView(bar,new LinearLayout.LayoutParams(-1,dp(49)));
+        HorizontalScrollView toolbar=new HorizontalScrollView(this);toolbar.setHorizontalScrollBarEnabled(false);toolbar.setFillViewport(true);toolbar.addView(bar,new FrameLayout.LayoutParams(-2,-1));root.addView(toolbar,new LinearLayout.LayoutParams(-1,dp(49)));
         TextView sub=label(full>=0?(cameras.get(full).server()?"Server stream · RTSP/TCP":(hd?"Clear stream · may exceed device decoder capacity":"Standard · direct UID connection")):
             selected().size()+" selected   •   "+count+" visible at a time",13,MUTED);
         LinearLayout.LayoutParams subParams=new LinearLayout.LayoutParams(-1,-2);
@@ -309,7 +310,7 @@ public class MainActivity extends Activity {
                 View child;
                 if(i<shown.size()) {
                     int idx=shown.get(i);
-                    Tile tile=new Tile(cameras.get(idx),full>=0 && hd,()->{if(full<0)openFull(idx,preferredAutomatic);});
+                    Tile tile=new Tile(cameras.get(idx),full>=0 && hd,()->{if(full<0)openFull(idx,preferredAutomatic);},i*500L);
                     tiles.add(tile); child=tile.frame;
                 } else {
                     FrameLayout blank=new FrameLayout(this); blank.setBackground(shape(0xff0c1a26,0xff1b3242,8));
@@ -441,6 +442,20 @@ public class MainActivity extends Activity {
                 if(!save()){for(int i=0;i<checks.length;i++)cameras.get(i).selected=previous[i];return;} page=0;render();
             }).show();
     }
+    private void chooseArrange(){
+        ArrayList<Integer> order=selected();
+        if(order.size()<2){toast("Select at least two cameras first.");return;}
+        String[] positions=new String[order.size()];
+        for(int i=0;i<positions.length;i++)positions[i]="Position "+(i+1)+" — "+cameras.get(order.get(i)).name;
+        new AlertDialog.Builder(this).setTitle("Choose camera to move").setItems(positions,(d,from)->{
+            new AlertDialog.Builder(this).setTitle("Swap with which position?").setItems(positions,(dest,to)->{
+                if(from==to)return;
+                LayoutOrder.swap(cameras,order,from,to);
+                if(!save()){LayoutOrder.swap(cameras,order,from,to);return;}
+                page=to/count;render();
+            }).setNegativeButton("Cancel",null).show();
+        }).setNegativeButton("Cancel",null).show();
+    }
     private void chooseLayout() {
         String[] choices=new String[12];for(int i=0;i<12;i++)choices[i]=(i+1)+(i==0?" camera":" cameras");
         new AlertDialog.Builder(this).setTitle("How many cameras at once?").setSingleChoiceItems(choices,count-1,(d,i)->{
@@ -455,7 +470,7 @@ public class MainActivity extends Activity {
     private final class Tile {
         final FrameLayout frame; final TextureView texture; final TextView status; final TextView stats; final TextView name; final boolean fullscreen;
         Session session; ServerPlayer serverPlayer; boolean disposed=false;
-        Tile(CameraSync.Camera camera,boolean high,Runnable tap) {
+        Tile(CameraSync.Camera camera,boolean high,Runnable tap,long delayMs) {
             fullscreen=full>=0;
             frame=new FrameLayout(MainActivity.this);frame.setBackground(focusBg(true));frame.setPadding(dp(3),dp(3),dp(3),dp(3));
             frame.setFocusable(true);frame.setClickable(true);frame.setOnClickListener(v->tap.run());
@@ -471,6 +486,8 @@ public class MainActivity extends Activity {
             texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
                 @Override public void onSurfaceTextureAvailable(SurfaceTexture tex,int w,int h){
                     if(disposed)return;
+                    ui.postDelayed(()->{
+                    if(disposed||!texture.isAvailable()||texture.getSurfaceTexture()!=tex)return;
                     if(camera.server()){
                         serverPlayer=new ServerPlayer(MainActivity.this,new Surface(tex),camera.rtsp,
                             s->{if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}},
@@ -483,6 +500,7 @@ public class MainActivity extends Activity {
                     },line->{if(!disposed){stats.setText(line);stats.setVisibility(!fullscreen||(fullControls!=null&&fullControls.getVisibility()==View.VISIBLE)?View.VISIBLE:View.GONE);}},
                     reason->{if(!disposed&&high&&hd&&full>=0){hd=false;toast(reason+" Switching to SD.");render();}});
                     session.start();
+                    },delayMs);
                 }
                 @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
                 @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture s){stop();return true;}

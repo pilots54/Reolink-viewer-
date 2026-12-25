@@ -1,0 +1,44 @@
+name: Build Paul's Portal Windows
+on:
+  push:
+    branches: [v08-server]
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build self-contained Windows viewer
+        run: dotnet publish windows/PaulsPortal.csproj -c Release -r win-x64 --self-contained true -o publish
+      - name: Verify runtime and camera registry
+        shell: pwsh
+        run: |
+          if (!(Test-Path publish/PaulsPortal.exe)) { throw 'Missing executable' }
+          if (!(Get-ChildItem publish -Recurse -Filter libvlc.dll)) { throw 'Missing libVLC runtime' }
+          if (!(Get-ChildItem publish -Recurse -Filter libvlccore.dll)) { throw 'Missing libVLC core' }
+          $run = Start-Process -FilePath (Resolve-Path publish/PaulsPortal.exe) -ArgumentList '--self-test' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "Runtime/registry smoke test failed: $($run.ExitCode)" }
+      - name: Package portable app
+        shell: pwsh
+        run: |
+          Copy-Item windows/README.md publish/README.md
+          if (Test-Path LICENSE) { Copy-Item LICENSE publish/LICENSE.txt }
+          Compress-Archive -Path publish/* -DestinationPath PaulsPortal-Windows-x64.zip
+          Get-FileHash PaulsPortal-Windows-x64.zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  PaulsPortal-Windows-x64.zip" } | Set-Content SHA256SUMS-Windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PaulsPortal-Windows-x64
+          path: |
+            PaulsPortal-Windows-x64.zip
+            SHA256SUMS-Windows.txt
+      - name: Publish Windows preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "pauls-portal-windows-v1.${{ github.run_number }}" PaulsPortal-Windows-x64.zip SHA256SUMS-Windows.txt --target "${{ github.sha }}" --title "Paul's Portal Windows V1 Preview" --notes "Portable Windows x64 application with private portal synchronization, grid, arrangement, full-screen rotation and adjustable RTSP caching. Extract all files before running. Build and runtime smoke tested; real camera playback requires device testing." --prerelease

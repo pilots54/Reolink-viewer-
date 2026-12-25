@@ -1,0 +1,6 @@
+# Paul's Portal for Windows (preview)
+Extract the entire win-x64 ZIP to a folder and launch PaulsPortal.exe. No separate .NET or VLC installation should be required. Keep the accompanying DLLs and libvlc folders next to the executable.
+Connect Tailscale, enter the HTTPS server origin and RTSP port (default 8554), then Sync. Select/reorder cameras via Arrange. Set 1–12 tiles using the layout menu; click a camera title to enlarge, or use Full screen. Left/right switches cameras, Space toggles rotation, Escape returns to grid. Options permits adjusting network buffer (default 350 ms) and rotation interval. This first release is server SD-only, video-only, no recording.
+Settings are stored locally under LocalAppData/PaulsPortal. Failed sync retains saved cameras; successful validated sync updates by stable IDs and preserves selection and order. No credentials or private server addresses built in.
+Build: dotnet publish PaulsPortal.csproj -c Release -r win-x64 --self-contained true
+Dependencies: LibVLCSharp (https://code.videolan.org/videolan/LibVLCSharp), VLC/libVLC (https://code.videolan.org/videolan/vlc), .NET (https://github.com/dotnet/runtime). See upstream licenses; these libraries are distributed as separate unmodified binaries. This application's source is AGPL-3.0-or-later in this repository.
