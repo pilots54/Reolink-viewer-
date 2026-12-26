@@ -39,6 +39,8 @@ final class PortalWelcome {
         this.activity=activity;this.open=open;this.sync=sync;
         prefs=activity.getSharedPreferences("portal-settings",Activity.MODE_PRIVATE);
     }
+    private String portalOrigin(){return PortalDefaults.origin(prefs.getString("origin",null));}
+    private int portalPort(){return PortalDefaults.port(prefs.contains("port")?prefs.getInt("port",PortalDefaults.RTSP_PORT):null);}
     private int dp(int n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
     private TextView text(String s,int size,int color){
         TextView v=new TextView(activity);v.setText(s);v.setTextSize(size);v.setTextColor(color);v.setGravity(Gravity.CENTER);return v;
@@ -73,9 +75,9 @@ final class PortalWelcome {
         footer.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         root.addView(footer,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         activity.setContentView(root);
-        if(prefs.getString("origin","").isEmpty())setup.requestFocus();else syncButton.requestFocus();
+        if(portalOrigin().isEmpty())setup.requestFocus();else syncButton.requestFocus();
         loadPhoto();
-        if(!prefs.getString("origin","").isEmpty())syncNow(false);
+        if(!portalOrigin().isEmpty())syncNow(false);
     }
     void close(){closed=true;++photoGeneration;}
     private static String strictString(JSONObject object,String key) throws Exception{
@@ -93,9 +95,9 @@ final class PortalWelcome {
     private void configure(){
         LinearLayout form=new LinearLayout(activity);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(22),dp(8),dp(22),dp(16));
         TextView caption=text("Private HTTPS address of your dashboard",14,0xffd1dee8);form.addView(caption);
-        EditText address=new EditText(activity);address.setSingleLine(true);address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);address.setText(prefs.getString("origin",""));address.setHint("https://your-server.ts.net");form.addView(address);
+        EditText address=new EditText(activity);address.setSingleLine(true);address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);address.setText(portalOrigin());address.setHint("https://your-server.ts.net");form.addView(address);
         form.addView(text("RTSP port",14,0xffd1dee8));
-        EditText port=new EditText(activity);port.setSingleLine(true);port.setInputType(InputType.TYPE_CLASS_NUMBER);port.setText(Integer.toString(prefs.getInt("port",8554)));form.addView(port);
+        EditText port=new EditText(activity);port.setSingleLine(true);port.setInputType(InputType.TYPE_CLASS_NUMBER);port.setText(Integer.toString(portalPort()));form.addView(port);
         AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("Connect to Paul's Portal").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String url;int p;
@@ -125,7 +127,7 @@ final class PortalWelcome {
     }
     private void loadPhoto(){
         final int generation=++photoGeneration;
-        String base=prefs.getString("origin","");
+        String base=portalOrigin();
         photo.setImageDrawable(null);
         if(base.isEmpty()){status.setText("Enter your private portal address to load the family photo.");return;}
         status.setText("Connecting to your portal…");
@@ -146,7 +148,7 @@ final class PortalWelcome {
         },"portal-photo").start();
     }
     private void syncNow(boolean openAfter){
-        String base=prefs.getString("origin","");int port=prefs.getInt("port",8554);
+        String base=portalOrigin();int port=portalPort();
         if(base.isEmpty()){configure();return;}
         final int generation=photoGeneration;
         synced=false;syncButton.setEnabled(false);status.setText("Syncing cameras…");

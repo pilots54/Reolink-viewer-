@@ -463,8 +463,8 @@ public class MainActivity extends Activity {
         }).setNegativeButton("Cancel",null).show();
     }
     private void help() {
-        new AlertDialog.Builder(this).setTitle("Paul’s Portal V1.2")
-            .setMessage("1. Connect Tailscale on the TV.\n2. Choose Cameras > Set up server, enter its Tailscale address and port 8554.\n3. Begin with one Standard stream, then increase the layout.\n4. Add additional RTSP streams individually, or direct UID cameras using their own credentials.\n\nServer streams use TCP and retry independently. Quality is controlled by the server; enlargement doesn't request HD. No recording or audio. This unofficial beta is for private-network testing.\n\nSource: github.com/pilots54/Reolink-viewer-")
+        new AlertDialog.Builder(this).setTitle("Paul’s Portal V1.4")
+            .setMessage("1. Connect Tailscale on the TV.\n2. The welcome screen syncs automatically. Use Portal address to change the server or port if needed.\n3. Begin with one Standard stream, then increase the layout.\n4. Add additional RTSP streams individually, or direct UID cameras using their own credentials.\n\nServer streams use TCP and retry independently. Quality is controlled by the server; enlargement doesn't request HD. No recording or audio. This unofficial beta is for private-network testing.\n\nSource: github.com/pilots54/Reolink-viewer-")
             .setPositiveButton("OK",null).show();
     }
     private final class Tile {

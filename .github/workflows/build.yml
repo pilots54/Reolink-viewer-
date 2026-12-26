@@ -34,6 +34,10 @@ jobs:
         run: |
           javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/CameraSync.java tests/CameraSyncTest.java
           java -cp /tmp/viewer-tests com.pilots54.viewer.CameraSyncTest
+      - name: Test fresh portal defaults and saved overrides
+        run: |
+          javac -cp /tmp/viewer-tests -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/PortalDefaults.java tests/PortalDefaultsTest.java
+          java -cp /tmp/viewer-tests com.pilots54.viewer.PortalDefaultsTest
       - name: Test camera rotation timing and wraparound
         run: |
           javac -d /tmp/viewer-tests app/src/main/java/com/pilots54/viewer/RotationPolicy.java tests/RotationPolicyTest.java
@@ -85,13 +89,15 @@ jobs:
           mkdir -p ../app/src/main/jniLibs/{armeabi-v7a,arm64-v8a}
           cp target/armv7-linux-androideabi/release/libviewer_uid.so ../app/src/main/jniLibs/armeabi-v7a/
           cp target/aarch64-linux-android/release/libviewer_uid.so ../app/src/main/jniLibs/arm64-v8a/
-      - name: Build V1.3 upgrade and standalone APKs
+      - name: Build V1.4 upgrade and standalone APKs
         run: |
           mkdir -p release
           gradle --no-daemon :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.3-update.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.4-update.apk
           gradle --no-daemon :app:clean :app:assembleDebug -PportalStandalone=true
-          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.3.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.4.apk
+          gradle --no-daemon :app:clean :app:assembleDebug -PportalV13Upgrade=true
+          cp app/build/outputs/apk/debug/app-debug.apk release/PaulsPortal-v1.4-v13-update.apk
       - name: Verify and stage APKs
         run: |
           BIN="$ANDROID_HOME/build-tools/35.0.0"
@@ -100,16 +106,17 @@ jobs:
             unzip -l "$apk" | grep 'lib/armeabi-v7a/libviewer_uid.so'
             unzip -l "$apk" | grep 'lib/arm64-v8a/libviewer_uid.so'
           done
-          "$BIN/aapt" dump badging release/PaulsPortal-v1.3-update.apk | grep -F "package: name='com.pilots54.viewer.paulsportal' versionCode='13'"
-          "$BIN/aapt" dump badging release/PaulsPortal-v1.3.apk | grep -F "package: name='com.pilots54.viewer.paulsportal.v13' versionCode='13'"
+          "$BIN/aapt" dump badging release/PaulsPortal-v1.4-update.apk | grep -F "package: name='com.pilots54.viewer.paulsportal' versionCode='14'"
+          "$BIN/aapt" dump badging release/PaulsPortal-v1.4.apk | grep -F "package: name='com.pilots54.viewer.paulsportal.v14' versionCode='14'"
+          "$BIN/aapt" dump badging release/PaulsPortal-v1.4-v13-update.apk | grep -F "package: name='com.pilots54.viewer.paulsportal.v13' versionCode='14'"
           cp native/Cargo.lock release/Cargo.lock
           cd release && sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PaulsPortal-v1.3
+          name: PaulsPortal-v1.4
           path: release/
       - name: Publish installable test release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "pauls-portal-v1.3.${GITHUB_RUN_NUMBER}" release/PaulsPortal-v1.3.apk release/PaulsPortal-v1.3-update.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Paul's Portal V1.3 Christmas 2026 ${GITHUB_RUN_NUMBER}" --notes 'Camera arrangement, staggered startup, decoder fallback and lower RTSP buffering. V1.2 rotation and V1.1 sync retained. Standalone APK installs alongside V1 and requires fresh setup. Update APK retains existing settings only if Android accepts the signing certificate. Never uninstall working V1 to test. Physical device testing required.' --prerelease
+          gh release create "pauls-portal-v1.4.${GITHUB_RUN_NUMBER}" release/PaulsPortal-v1.4.apk release/PaulsPortal-v1.4-update.apk release/PaulsPortal-v1.4-v13-update.apk release/SHA256SUMS.txt release/Cargo.lock --target "$GITHUB_SHA" --title "Paul's Portal V1.4 Christmas 2026 ${GITHUB_RUN_NUMBER}" --notes 'Preconfigured HTTPS portal and RTSP port, with automatic camera sync, editable settings, Christmas welcome, and unchanged V1.3 playback. Standalone APK installs separately; upgrade APKs preserve data only if Android accepts the signing certificate. Do not uninstall a working app. Physical device testing required.' --prerelease
