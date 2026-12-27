@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     private PortalWelcome portalWelcome;
     private final RotationPolicy rotation=new RotationPolicy();
     private boolean automatic=false, preferredAutomatic=false;
+    private boolean displayDiagnostics=false;
     private int rotationSeconds=10;
     private TextView fullControls;
     private final Runnable hideFullControls=()->{if(fullControls!=null)fullControls.setVisibility(View.GONE);if(full>=0&&!tiles.isEmpty())tiles.get(0).stats.setVisibility(View.GONE);};
@@ -69,6 +70,7 @@ public class MainActivity extends Activity {
         try { cameras=store.load(); } catch(Exception e) { storageReadable=false;toast("Could not open encrypted camera list. Storage has not been reset."); }
         count=store.count();
         SharedPreferences prefs=getSharedPreferences("viewer",MODE_PRIVATE);
+        displayDiagnostics=prefs.getBoolean("displayDiagnostics",false);
         rotationSeconds=RotationPolicy.validInterval(prefs.getInt("rotationSeconds",10));
         preferredAutomatic=prefs.getBoolean("rotationAutomatic",false);
     }
@@ -167,7 +169,7 @@ public class MainActivity extends Activity {
         fullControls.setText(cameras.get(full).name+"  •  "+(automatic?"Auto rotation · "+rotationSeconds+"s":"Manual rotation")
             +"\n← / →  Previous / Next    OK  "+(automatic?"Pause":"Auto")+ "    ↑  Info    ↓  Options    Back  Grid");
         fullControls.setVisibility(View.VISIBLE);
-        if(!tiles.isEmpty()&&tiles.get(0).stats.length()>0)tiles.get(0).stats.setVisibility(View.VISIBLE);
+        if(displayDiagnostics&&!tiles.isEmpty()&&tiles.get(0).stats.length()>0)tiles.get(0).stats.setVisibility(View.VISIBLE);
         ui.removeCallbacks(hideFullControls);ui.postDelayed(hideFullControls,3500);
     }
     private void armRotation(){
@@ -195,6 +197,14 @@ public class MainActivity extends Activity {
                 preferredAutomatic=i==1;saveRotationPrefs();
                 openFull(order.get(Math.min(page*count,order.size()-1)),preferredAutomatic);
             }).setNegativeButton("Cancel",null).show();
+    }
+    private void toggleDiagnostics(){
+        displayDiagnostics=!displayDiagnostics;
+        getSharedPreferences("viewer",MODE_PRIVATE).edit().putBoolean("displayDiagnostics",displayDiagnostics).apply();
+        for(Tile tile:tiles)tile.stats.setVisibility(displayDiagnostics&&tile.stats.length()>0&&(!tile.fullscreen||(fullControls!=null&&fullControls.getVisibility()==View.VISIBLE))?View.VISIBLE:View.GONE);
+    }
+    private void displayOptions(){
+        new AlertDialog.Builder(this).setTitle("Options").setMultiChoiceItems(new String[]{"Display diagnostics"},new boolean[]{displayDiagnostics},(d,i,checked)->{if(checked!=displayDiagnostics)toggleDiagnostics();}).setNegativeButton("Close",null).show();
     }
     private void fullOptions(){
         boolean wasAutomatic=automatic;automatic=false;ui.removeCallbacks(rotationTick);
@@ -247,7 +257,7 @@ public class MainActivity extends Activity {
         FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
         Tile tile=new Tile(cameras.get(full),hd,this::toggleRotation,0);
         tiles.add(tile);tile.frame.setPadding(0,0,0,0);
-        tile.name.setVisibility(View.GONE);tile.stats.setVisibility(View.GONE);
+        tile.name.setVisibility(View.VISIBLE);tile.stats.setVisibility(View.GONE);
         root.addView(tile.frame,new FrameLayout.LayoutParams(-1,-1));
         fullControls=label("",16,INK);fullControls.setGravity(Gravity.CENTER);
         fullControls.setPadding(dp(15),dp(12),dp(15),dp(12));fullControls.setBackgroundColor(0xdd09131e);
@@ -273,6 +283,7 @@ public class MainActivity extends Activity {
             addButton(bar,button("Reconnect",this::render));
         } else {
             first=button("Cameras ("+cameras.size()+"/12)",this::manageCameras); addButton(bar,first);
+            addButton(bar,button("Options",this::displayOptions));
             addButton(bar,button("Select",this::chooseCameras));
             addButton(bar,button("Layout: "+count,this::chooseLayout));
             addButton(bar,button("Full screen",this::chooseFullMode));
@@ -491,13 +502,13 @@ public class MainActivity extends Activity {
                     if(camera.server()){
                         serverPlayer=new ServerPlayer(MainActivity.this,new Surface(tex),camera.rtsp,
                             s->{if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}},
-                            line->{if(!disposed){stats.setText(line);stats.setVisibility(!fullscreen||(fullControls!=null&&fullControls.getVisibility()==View.VISIBLE)?View.VISIBLE:View.GONE);}});
+                            line->{if(!disposed){stats.setText(line);stats.setVisibility(displayDiagnostics&&(!fullscreen||(fullControls!=null&&fullControls.getVisibility()==View.VISIBLE))?View.VISIBLE:View.GONE);}});
                         serverPlayer.start();return;
                     }
                     if(!NATIVE_OK){status.setText("UID engine unavailable on this device");return;}
                     session=new Session(camera,new Surface(tex),high,s->{
                         if(!disposed){status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
-                    },line->{if(!disposed){stats.setText(line);stats.setVisibility(!fullscreen||(fullControls!=null&&fullControls.getVisibility()==View.VISIBLE)?View.VISIBLE:View.GONE);}},
+                    },line->{if(!disposed){stats.setText(line);stats.setVisibility(displayDiagnostics&&(!fullscreen||(fullControls!=null&&fullControls.getVisibility()==View.VISIBLE))?View.VISIBLE:View.GONE);}},
                     reason->{if(!disposed&&high&&hd&&full>=0){hd=false;toast(reason+" Switching to SD.");render();}});
                     session.start();
                     },delayMs);
